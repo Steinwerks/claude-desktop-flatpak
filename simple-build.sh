@@ -1,7 +1,7 @@
 #!/bin/bash
-# Simple Flatpak build for Claude Desktop with bundled Electron
+# Simple Flatpak build for Claude Desktop, from Anthropic's official Linux .deb.
 # Does not require flatpak-builder — uses basic flatpak commands instead.
-# Requires: flatpak, 7z (7zip), node + npx, wget or curl, unzip
+# Requires: flatpak, ar (binutils), tar + xz/zstd, wget or curl
 
 set -e
 
@@ -9,60 +9,56 @@ echo "🔨 Claude Desktop Flatpak Builder (simple, no flatpak-builder)"
 echo ""
 
 APP_ID="com.anthropic.Claude"
-RUNTIME_VERSION="24.08"
-ELECTRON_VERSION="32.2.0"
+RUNTIME_VERSION="${RUNTIME_VERSION:-25.08}"
 
 # Update these when Anthropic releases a new version.
 # Check what's current with:  ./simple-build.sh --check-version
 #
-# Pinned to 1.3109.0 deliberately. 1.24012.9 does not start under this flatpak:
-# Chromium and Wayland init fine, then the app dies before its own bootstrap —
-# it never writes a byte to its userData dir (no main.log, no config touch) and
-# raises no exception on stdout. Symptom is a tray icon that flashes a window
-# and retreats. Verify any newer version actually launches before bumping this.
 # Both can be overridden from the environment to test another release without
 # editing this file, e.g.
-#   CLAUDE_VERSION=1.3109.0 NUPKG_SHA256=<sha> ./simple-build.sh
-CLAUDE_VERSION="${CLAUDE_VERSION:-1.3109.0}"
-NUPKG_SHA256="${NUPKG_SHA256:-1f0fcb6ff5831ad158f1801f67a771a94ecbaf65c61a2b68538866088660cd7a}"
+#   CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.31226.0}"
+DEB_SHA256="${DEB_SHA256:-eb86fda7c8073117b29f2e9022da5ffd398b8f125e331d7d5956e9ba0e3bd6d4}"
 
-# Squirrel.Windows release feed. RELEASES lists the current package as
-# "<SHA-1> AnthropicClaude-<version>-full.nupkg <bytes>". The .nupkg is the
-# payload — it can be fetched directly, so there is no need for the NSIS .exe
-# (whose Claude-<sha1>.exe filename is not derivable from any manifest).
-RELEASES_URL="https://downloads.claude.ai/releases/win32/x64/RELEASES"
-NUPKG_FILE="AnthropicClaude-${CLAUDE_VERSION}-full.nupkg"
-NUPKG_URL="https://downloads.claude.ai/releases/win32/x64/${NUPKG_FILE}"
+# Anthropic's official Linux apt repository. The pool .deb is a plain
+# electron-builder tree (its own Electron, an untouched app.asar, Linux-native
+# node-pty), so nothing here needs patching — unlike the Windows repackaging
+# this build used to do.
+APT_BASE="https://downloads.claude.ai/claude-desktop/apt/stable"
+DEB_FILE="claude-desktop_${CLAUDE_VERSION}_amd64.deb"
+DEB_URL="${APT_BASE}/pool/main/c/claude-desktop/${DEB_FILE}"
+PACKAGES_URL="${APT_BASE}/dists/stable/main/binary-amd64/Packages"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="${SCRIPT_DIR}/_deb_extract"
 BUILD_DIR="simple-build"
 
-# Latest version advertised by the release feed (RELEASES carries a UTF-8 BOM).
-resolve_latest_version() {
-    curl -fsSL "$RELEASES_URL" \
-        | sed 's/^\xef\xbb\xbf//' \
-        | awk '{print $2}' \
-        | sed -n 's/^AnthropicClaude-\(.*\)-full\.nupkg$/\1/p' \
+# Newest version in the apt index, as "<version> <sha256>". The index is not
+# sorted by version, and the components are not zero-padded, so sort -V.
+resolve_latest_release() {
+    curl -fsSL "$PACKAGES_URL" \
+        | awk '/^Version:/{v=$2} /^SHA256:/{s=$2} /^$/{if(v)print v, s; v=""}' \
+        | sort -V \
         | tail -1
 }
 
 if [ "${1:-}" = "--check-version" ]; then
-    latest="$(resolve_latest_version)"
+    latest="$(resolve_latest_release)"
     echo "  pinned:  ${CLAUDE_VERSION}"
     if [ -z "$latest" ]; then
-        echo "  current: could not read ${RELEASES_URL}"
+        echo "  current: could not read ${PACKAGES_URL}"
         exit 1
     fi
-    echo "  current: ${latest}"
-    if [ "$latest" = "$CLAUDE_VERSION" ]; then
+    latest_version="${latest%% *}"
+    latest_sha="${latest##* }"
+    echo "  current: ${latest_version}"
+    if [ "$latest_version" = "$CLAUDE_VERSION" ]; then
         echo "  ✓ up to date."
     else
         echo ""
         echo "  A newer version is available. To update, set in this script:"
-        echo "    CLAUDE_VERSION=\"${latest}\""
-        echo "  then get the checksum for the new pin with:"
-        echo "    curl -fsSL https://downloads.claude.ai/releases/win32/x64/AnthropicClaude-${latest}-full.nupkg | sha256sum"
+        echo "    CLAUDE_VERSION=\"${latest_version}\""
+        echo "    DEB_SHA256=\"${latest_sha}\""
     fi
     exit 0
 fi
@@ -83,35 +79,35 @@ if ! command -v flatpak &>/dev/null; then
     exit 1
 fi
 
-if ! command -v 7z &>/dev/null; then
-    echo "❌ Error: 7z is not installed (needed to extract the Windows installer)."
+if ! command -v ar &>/dev/null; then
+    echo "❌ Error: ar is not installed (needed to unpack the .deb)."
     echo "  Bazzite:        already in the base image — nothing to install."
-    echo "  Fedora:         sudo dnf install 7zip  (p7zip was retired)"
-    echo "  Ubuntu/Debian:  sudo apt install p7zip-full"
-    echo "  Arch:           sudo pacman -S p7zip"
+    echo "  Fedora:         sudo dnf install binutils"
+    echo "  Ubuntu/Debian:  sudo apt install binutils"
+    echo "  Arch:           sudo pacman -S binutils"
     exit 1
 fi
 
-if ! command -v node &>/dev/null || ! command -v npx &>/dev/null; then
-    echo "❌ Error: node / npx is not installed (needed for asar patching)."
-    echo "  Bazzite (immutable — no layering or reboot needed):"
-    echo "    curl -LO https://nodejs.org/dist/v24.18.1/node-v24.18.1-linux-x64.tar.xz"
-    echo "    mkdir -p ~/.local/opt && tar xf node-v24.18.1-linux-x64.tar.xz -C ~/.local/opt"
-    echo "    export PATH=\"\$HOME/.local/opt/node-v24.18.1-linux-x64/bin:\$PATH\""
-    echo "  Fedora (mutable):  sudo dnf install nodejs npm"
-    echo "  Ubuntu/Debian:     sudo apt install nodejs npm"
-    exit 1
-fi
-
-if ! command -v unzip &>/dev/null; then
-    echo "❌ Error: unzip is not installed."
-    echo "  Fedora:        sudo dnf install unzip"
-    echo "  Ubuntu/Debian: sudo apt install unzip"
+if ! command -v tar &>/dev/null; then
+    echo "❌ Error: tar is not installed."
     exit 1
 fi
 
 if ! command -v wget &>/dev/null && ! command -v curl &>/dev/null; then
     echo "❌ Error: Neither wget nor curl is installed. Please install one."
+    exit 1
+fi
+
+# flatpak 1.18.2 cannot run `build-init --base` on an SELinux-enforcing system:
+# it dies with "lsetxattr(security.selinux): Operation not supported".
+# Fixed in 1.18.3 — see https://github.com/flatpak/flatpak/issues/6818.
+# build.sh is unaffected when it runs via the org.flatpak.Builder flatpak,
+# which carries its own flatpak build.
+if [ "$(flatpak --version | awk '{print $2}')" = "1.18.2" ]; then
+    echo "❌ Error: flatpak 1.18.2 cannot build this app (upstream bug #6818)."
+    echo "  'build-init --base' fails with lsetxattr(security.selinux) on SELinux systems."
+    echo "  Either update flatpak to 1.18.3+, or use the other build path:"
+    echo "    flatpak install -y flathub org.flatpak.Builder && ./build.sh"
     exit 1
 fi
 
@@ -151,153 +147,70 @@ ensure_ref "org.freedesktop.Platform//${RUNTIME_VERSION}"
 ensure_ref "org.freedesktop.Sdk//${RUNTIME_VERSION}"
 ensure_ref "org.electronjs.Electron2.BaseApp//${RUNTIME_VERSION}"
 
-# ── Download Electron ─────────────────────────────────────────────────────────
-ELECTRON_FILE="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-if [ ! -f "$ELECTRON_FILE" ]; then
-    echo ""
-    echo "⬇️  Downloading Electron ${ELECTRON_VERSION}..."
-    if command -v wget &>/dev/null; then
-        wget -q --show-progress "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${ELECTRON_FILE}"
-    else
-        curl -L --progress-bar -o "$ELECTRON_FILE" "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${ELECTRON_FILE}"
-    fi
-else
-    echo "✓ Electron ${ELECTRON_VERSION} already downloaded."
-fi
-
 # ── Download Claude Desktop package ──────────────────────────────────────────
 cd "$SCRIPT_DIR"
-if [ ! -f "$NUPKG_FILE" ]; then
+if [ ! -f "$DEB_FILE" ]; then
     echo ""
     echo "⬇️  Downloading Claude Desktop v${CLAUDE_VERSION}..."
     if command -v wget &>/dev/null; then
-        wget -q --show-progress -O "$NUPKG_FILE" "$NUPKG_URL" || {
+        wget -q --show-progress -O "$DEB_FILE" "$DEB_URL" || {
             echo "❌ Download failed. Check the current version with: $0 --check-version"
-            rm -f "$NUPKG_FILE"
+            rm -f "$DEB_FILE"
             exit 1
         }
     else
-        curl -fL --progress-bar -o "$NUPKG_FILE" "$NUPKG_URL" || {
+        curl -fL --progress-bar -o "$DEB_FILE" "$DEB_URL" || {
             echo "❌ Download failed. Check the current version with: $0 --check-version"
-            rm -f "$NUPKG_FILE"
+            rm -f "$DEB_FILE"
             exit 1
         }
     fi
 else
-    echo "✓ ${NUPKG_FILE} already downloaded."
+    echo "✓ ${DEB_FILE} already downloaded."
 fi
 
 echo "  Verifying checksum..."
-echo "${NUPKG_SHA256}  ${NUPKG_FILE}" | sha256sum -c --quiet || {
+echo "${DEB_SHA256}  ${DEB_FILE}" | sha256sum -c --quiet || {
     echo "❌ SHA-256 mismatch — the download may be corrupt or the constants need updating."
-    rm -f "$NUPKG_FILE"
+    rm -f "$DEB_FILE"
     exit 1
 }
 echo "  ✓ Checksum OK."
 
-# ── Extract nupkg → app.asar ─────────────────────────────────────────────────
+# ── Extract the .deb ──────────────────────────────────────────────────────────
 echo ""
 echo "📂 Extracting Claude Desktop package..."
 
 rm -rf "$WORK_DIR"
-mkdir -p "${WORK_DIR}/nupkg"
-7z x -y "$NUPKG_FILE" -o"${WORK_DIR}/nupkg" > /dev/null
+mkdir -p "${WORK_DIR}/root"
 
-APP_ASAR=$(find "${WORK_DIR}/nupkg" -name "app.asar" | grep -v "unpacked" | head -1)
-if [ -z "$APP_ASAR" ]; then
-    echo "❌ Could not find app.asar inside the nupkg."
-    exit 1
-fi
-echo "  → Found app.asar."
-
-# The only real app icon (256x256) is the one embedded in claude.exe. Every PNG
-# shipped loose in the package is a 24-72px tray glyph, so a naive *.png search
-# yields a monochrome tray icon scaled up into the app menu.
-ICON_SIZE=256
-ICON_SRC=""
-CLAUDE_EXE=$(find "${WORK_DIR}/nupkg" -iname "claude.exe" | head -1)
-if [ -n "$CLAUDE_EXE" ] && command -v wrestool &>/dev/null && command -v icotool &>/dev/null; then
-    if wrestool -x -t 14 "$CLAUDE_EXE" > "${WORK_DIR}/app.ico" 2>/dev/null; then
-        IDX=$(icotool -l "${WORK_DIR}/app.ico" 2>/dev/null \
-              | grep -- "--width=256" | grep -o -- "--index=[0-9]*" | head -1 | cut -d= -f2)
-        if [ -n "$IDX" ] && icotool -x -i "$IDX" -o "${WORK_DIR}/icon-256.png" "${WORK_DIR}/app.ico" 2>/dev/null; then
-            ICON_SRC="${WORK_DIR}/icon-256.png"
-            echo "  → Extracted 256x256 icon from claude.exe."
-        fi
-    fi
-fi
-
-if [ -z "$ICON_SRC" ]; then
-    # icoutils missing, or the layout changed: fall back to the Linux tray icon,
-    # installed at its real size so the desktop does not upscale it.
-    ICON_SRC=$(find "${WORK_DIR}/nupkg" -name "TrayIconLinux.png" | head -1)
-    ICON_SIZE=64
-    echo "  ! Using the 64x64 tray icon (install 'icoutils' for the full-size app icon)."
-fi
-if [ -z "$ICON_SRC" ]; then
-    echo "❌ Could not find an icon in the package."
+# The payload member is data.tar.xz today; read its real name so a switch to
+# .zst or .gz does not break the build.
+DATA_MEMBER="$(ar t "$DEB_FILE" | grep '^data\.tar' | head -1)"
+if [ -z "$DATA_MEMBER" ]; then
+    echo "❌ No data.tar.* member in ${DEB_FILE}."
     exit 1
 fi
 
-cd "$SCRIPT_DIR"
+case "$DATA_MEMBER" in
+    *.xz)  TAR_DECOMP=(--xz) ;;
+    *.zst) TAR_DECOMP=(--zstd) ;;
+    *.gz)  TAR_DECOMP=(--gzip) ;;
+    *.bz2) TAR_DECOMP=(--bzip2) ;;
+    *.tar) TAR_DECOMP=() ;;
+    *)     echo "❌ Unknown compression for ${DATA_MEMBER}."; exit 1 ;;
+esac
 
-# ── Patch app.asar ────────────────────────────────────────────────────────────
-echo ""
-echo "🔧 Patching app.asar for Linux..."
+ar p "$DEB_FILE" "$DATA_MEMBER" | tar -x "${TAR_DECOMP[@]}" -C "${WORK_DIR}/root"
+echo "  → Unpacked ${DATA_MEMBER}."
 
-ASAR_CONTENTS="${WORK_DIR}/app.asar.contents"
-PATCHED_ASAR="${WORK_DIR}/app_patched.asar"
-
-echo "  → Extracting app.asar..."
-npx --yes @electron/asar extract "$APP_ASAR" "$ASAR_CONTENTS"
-
-STUB_DIR="${ASAR_CONTENTS}/node_modules/@ant/claude-native"
-mkdir -p "$STUB_DIR"
-cp "${SCRIPT_DIR}/scripts/claude-native-stub.js" "${STUB_DIR}/index.js"
-printf '{"name":"@ant/claude-native","version":"1.0.0","main":"index.js"}' > "${STUB_DIR}/package.json"
-echo "  → Native module stub installed."
-
-# The main window is frameless (titleBarStyle:"hidden") on the assumption that
-# the app draws its own window controls — which it only does on Windows, via
-# titleBarOverlay. On Linux that leaves no title bar at all, and the app's own
-# drag strip (.nc-drag, pinned across the top) sits over the nav icons, so
-# clicking them drags the window instead of activating them.
-#
-# Two changes, and they belong together:
-#   1. Give the window a real native title bar, so it can still be moved and
-#      closed. titleBarOverlay is dropped with it — it is only meaningful
-#      alongside titleBarStyle:"hidden".
-#   2. Make the app's internal drag strip inert, so it stops swallowing clicks.
-#      Dragging moves to the native title bar from (1).
-#
-# The Quick Entry overlay also uses titleBarStyle:"hidden" and must stay
-# frameless, so anchor on the main window's unique minWidth/minHeight.
-echo "  → Patching window decorations for Linux..."
-frame_patches=0
-for f in "${ASAR_CONTENTS}"/.vite/build/*.js; do
-    [ -f "$f" ] || continue
-    if grep -q 'minWidth:600,minHeight:400,titleBarStyle:"hidden"' "$f"; then
-        sed -i 's/minWidth:600,minHeight:400,titleBarStyle:"hidden",titleBarOverlay:[A-Za-z0-9_$]*/minWidth:600,minHeight:400,titleBarStyle:"default",titleBarOverlay:void 0/' "$f"
-        frame_patches=$((frame_patches + 1))
-    fi
-done
-
-if [ "$frame_patches" -eq 0 ]; then
-    echo "❌ Could not find the main window's titleBarStyle — the app layout changed."
+DEB_APP_DIR="${WORK_DIR}/root/usr/lib/claude-desktop"
+DEB_SHARE_DIR="${WORK_DIR}/root/usr/share"
+if [ ! -f "${DEB_APP_DIR}/resources/app.asar" ]; then
+    echo "❌ ${DEB_APP_DIR}/resources/app.asar is missing — the package layout changed."
     exit 1
 fi
-
-DRAG_CSS="${ASAR_CONTENTS}/.vite/renderer/main_window/window-shared.css"
-if ! grep -q -- '-webkit-app-region: drag' "$DRAG_CSS" 2>/dev/null; then
-    echo "❌ Could not find the main window drag region CSS — the app layout changed."
-    exit 1
-fi
-sed -i 's/-webkit-app-region: drag/-webkit-app-region: no-drag/g' "$DRAG_CSS"
-echo "  → Window decorations patched (native frame + drag strip disabled)."
-
-echo "  → Repacking app.asar..."
-npx --yes @electron/asar pack "$ASAR_CONTENTS" "$PATCHED_ASAR" --unpack '**/*.node'
-echo "  → app.asar patched."
+echo "  → Found the app tree (Electron $(cat "${DEB_APP_DIR}/version" 2>/dev/null || echo '?'))."
 
 # ── Initialise Flatpak build dir ──────────────────────────────────────────────
 echo ""
@@ -316,48 +229,34 @@ flatpak build-init "$BUILD_DIR" \
 echo ""
 echo "📁 Setting up application files..."
 
-mkdir -p "$BUILD_DIR/files/lib/claude-desktop/resources"
+mkdir -p "$BUILD_DIR/files/lib"
 mkdir -p "$BUILD_DIR/files/bin"
 mkdir -p "$BUILD_DIR/files/share/applications"
-mkdir -p "$BUILD_DIR/files/share/icons/hicolor/${ICON_SIZE}x${ICON_SIZE}/apps"
+mkdir -p "$BUILD_DIR/files/share/icons/hicolor"
 mkdir -p "$BUILD_DIR/files/share/metainfo"
 
-echo "  → Extracting Electron..."
-unzip -q "$ELECTRON_FILE" -d "$BUILD_DIR/files/lib/claude-desktop/"
+echo "  → Copying the app tree..."
+cp -r "$DEB_APP_DIR" "$BUILD_DIR/files/lib/claude-desktop"
 
-# Electron derives app.isPackaged from basename(process.execPath): a binary
-# still named "electron" reports isPackaged=false, and Claude then looks for its
-# locale files inside app.asar instead of in resources/ and dies with ENOENT.
-# Renaming the binary is what electron-builder does for real packaged apps.
-echo "  → Renaming electron binary (makes app.isPackaged true)..."
-mv "$BUILD_DIR/files/lib/claude-desktop/electron" \
-   "$BUILD_DIR/files/lib/claude-desktop/claude-desktop"
+# chrome-sandbox is SUID root and unusable in a sandbox; zypak supersedes it.
+rm -f "$BUILD_DIR/files/lib/claude-desktop/chrome-sandbox"
 
-echo "  → Copying patched app.asar..."
-cp "$PATCHED_ASAR" "$BUILD_DIR/files/lib/claude-desktop/resources/app.asar"
-
-UNPACKED_DIR="${WORK_DIR}/app_patched.asar.unpacked"
-if [ -d "$UNPACKED_DIR" ]; then
-    echo "  → Copying app.asar.unpacked/..."
-    cp -r "$UNPACKED_DIR" "$BUILD_DIR/files/lib/claude-desktop/resources/app.asar.unpacked"
-fi
-
-# The app reads its locale files from process.resourcesPath at runtime
-# (resources/en-US.json and friends), so app.asar alone is not enough — the rest
-# of the Windows resources/ tree has to come along. Windows .exe helpers don't.
-echo "  → Copying bundled resources (locales, fonts, migrations)..."
-NUPKG_RESOURCES="$(dirname "$APP_ASAR")"
-find "$NUPKG_RESOURCES" -mindepth 1 -maxdepth 1 \
-    ! -name 'app.asar' ! -name 'app.asar.unpacked' ! -name '*.exe' \
-    -exec cp -r {} "$BUILD_DIR/files/lib/claude-desktop/resources/" \;
-
-if [ ! -f "$BUILD_DIR/files/lib/claude-desktop/resources/en-US.json" ]; then
-    echo "❌ resources/en-US.json is missing — the app would fail to launch."
+echo "  → Copying icons..."
+# The package ships proper hicolor icons (16–256). Flatpak requires every
+# exported icon to be named after the app ID.
+icon_count=0
+for src in "$DEB_SHARE_DIR"/icons/hicolor/*/apps/claude-desktop.png; do
+    [ -f "$src" ] || continue
+    size_dir="$(basename "$(dirname "$(dirname "$src")")")"
+    install -Dm644 "$src" \
+        "$BUILD_DIR/files/share/icons/hicolor/${size_dir}/apps/${APP_ID}.png"
+    icon_count=$((icon_count + 1))
+done
+if [ "$icon_count" -eq 0 ]; then
+    echo "❌ No hicolor icons found in the package."
     exit 1
 fi
-
-echo "  → Copying icon..."
-cp "$ICON_SRC" "$BUILD_DIR/files/share/icons/hicolor/${ICON_SIZE}x${ICON_SIZE}/apps/${APP_ID}.png"
+echo "    ${icon_count} icon sizes installed."
 
 echo "  → Creating launcher..."
 # No app.asar argument needed: it already sits at the default resources/app.asar
@@ -370,10 +269,41 @@ EOF
 chmod +x "$BUILD_DIR/files/bin/claude-desktop"
 
 echo "  → Installing desktop file..."
-cp "${APP_ID}.desktop" "$BUILD_DIR/files/share/applications/"
+# Ship the package's own desktop entry — it carries the claude:// scheme
+# handler, the .mcpb/.skill MIME types and the launcher actions. Only the icon
+# name needs rewriting to the app ID. Exec= is rewritten by build-export.
+DESKTOP_SRC="${DEB_SHARE_DIR}/applications/${APP_ID}.desktop"
+if [ ! -f "$DESKTOP_SRC" ]; then
+    echo "❌ ${APP_ID}.desktop is missing from the package."
+    exit 1
+fi
+sed 's/^Icon=claude-desktop$/Icon='"${APP_ID}"'/' "$DESKTOP_SRC" \
+    > "$BUILD_DIR/files/share/applications/${APP_ID}.desktop"
 
 echo "  → Installing metainfo..."
 cp "${APP_ID}.metainfo.xml" "$BUILD_DIR/files/share/metainfo/"
+
+# ── Sanity checks ─────────────────────────────────────────────────────────────
+echo ""
+echo "🔎 Verifying the staged tree..."
+
+APP_FILES="$BUILD_DIR/files/lib/claude-desktop"
+for required in \
+    "claude-desktop" \
+    "resources/app.asar" \
+    "resources/en-US.json" \
+    "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/linux-x64/pty.node"
+do
+    if [ ! -e "${APP_FILES}/${required}" ]; then
+        echo "❌ Missing ${required} — the app would not work."
+        exit 1
+    fi
+done
+if [ -e "${APP_FILES}/chrome-sandbox" ]; then
+    echo "❌ chrome-sandbox is still present."
+    exit 1
+fi
+echo "  ✓ App binary, app.asar, locales and the Linux node-pty prebuild are in place."
 
 # ── Finish, export, bundle ────────────────────────────────────────────────────
 echo ""
@@ -390,6 +320,7 @@ flatpak build-finish "$BUILD_DIR" \
     --filesystem=home \
     --filesystem=xdg-config/claude:create \
     --talk-name=org.freedesktop.Notifications \
+    --talk-name=org.freedesktop.secrets \
     --talk-name=org.kde.StatusNotifierWatcher \
     --talk-name=org.freedesktop.portal.FileChooser \
     --command=claude-desktop

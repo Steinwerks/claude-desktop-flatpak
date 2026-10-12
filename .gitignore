@@ -2,6 +2,7 @@
 simple-build/
 repo/
 build-dir/
+build-staging/
 _deb_extract/
 *.flatpak
 

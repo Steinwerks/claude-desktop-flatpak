@@ -16,31 +16,20 @@ immediately there.
 
 ## Step 1 — Install prerequisites
 
-**7z** — already in the Bazzite base image, nothing to install. Confirm with:
+**`ar` and `tar`** — both already in the Bazzite base image, nothing to install. Confirm with:
 
 ```bash
-command -v 7z    # → /usr/bin/7z
+command -v ar tar    # → /usr/bin/ar, /usr/bin/tar
 ```
 
-> If it's ever missing, the package is `7zip` (`sudo dnf install 7zip`), not `p7zip` — p7zip was
-> retired from Fedora.
+> If `ar` is ever missing, the package is `binutils`.
 
-**node / npx** — not in Bazzite, and layering it would cost a reboot. Use a user-local tarball
-instead; the build only needs it for two `npx @electron/asar` calls.
-
-```bash
-mkdir -p ~/.local/opt
-curl -L https://nodejs.org/dist/v24.18.1/node-v24.18.1-linux-x64.tar.xz \
-  | tar xJ -C ~/.local/opt
-export PATH="$HOME/.local/opt/node-v24.18.1-linux-x64/bin:$PATH"
-```
-
-That `export` only lasts for the current shell — either build in the same shell, or add the line to
-your `~/.bashrc` to keep it.
+Nothing else is needed. The build no longer touches `app.asar`, so there is no `node`/`npx`/`7z`
+requirement — Anthropic's official Linux `.deb` ships a ready-to-run Electron tree.
 
 **Flatpak runtimes** — `simple-build.sh` installs whatever is missing
 (`org.freedesktop.Platform`, `org.freedesktop.Sdk`, and `org.electronjs.Electron2.BaseApp`, all at
-`24.08`). Bazzite's flathub remote is system-scope only, so those installs trigger a polkit prompt.
+`25.08`). Bazzite's flathub remote is system-scope only, so those installs trigger a polkit prompt.
 To install them user-scope with no prompt, add a user remote first:
 
 ```bash
@@ -54,7 +43,7 @@ cd ~/Documents/Source/claude-desktop-flatpak
 ./simple-build.sh
 ```
 
-This downloads the Windows installer (~100MB) and Electron, patches `app.asar`, and produces
+This downloads the official Linux `.deb` (~180MB) and repackages it as
 `claude-desktop.flatpak`.
 
 ## Step 3 — Install
@@ -69,19 +58,31 @@ flatpak install --user claude-desktop.flatpak
 flatpak run com.anthropic.Claude
 ```
 
-Or launch it from your app menu — it appears as **Claude** under Office/Utility.
+Or launch it from your app menu — it appears as **Claude** under Utility/Development.
 
 ---
 
 ## Troubleshooting
 
-**`SHA-256 mismatch` or a 404 on the installer download.** The Claude Desktop version is pinned in
-`simple-build.sh` (`CLAUDE_VERSION`, `EXE_HASH`, `EXE_SHA256`). Anthropic eventually rotates
-releases, so an old pin will stop resolving; update all three constants together.
+**`SHA-256 mismatch` or a 404 on the download.** The Claude Desktop version is pinned in
+`simple-build.sh` (`CLAUDE_VERSION`, `DEB_SHA256`). Anthropic eventually prunes old releases from
+the apt pool, so an old pin will stop resolving. Run `./simple-build.sh --check-version` — it reads
+the current apt index and prints the exact pair of constants to paste in.
 
-**`npx` wants to download `@electron/asar` on every run.** Expected — it's fetched on demand and
-cached under `~/.npm`. The build needs network access anyway for the installer and Electron.
+**`simple-build.sh` fails at "Initializing flatpak" with `lsetxattr(security.selinux): Operation
+not supported`.** That's [flatpak bug #6818](https://github.com/flatpak/flatpak/issues/6818):
+flatpak 1.18.2 can't run `build-init --base` on an SELinux-enforcing system. It's fixed in 1.18.3,
+so a system update clears it. Until then the script refuses to run on 1.18.2 and `./build.sh` is
+the way through — it builds inside the `org.flatpak.Builder` flatpak, which carries its own,
+unaffected flatpak.
+
+**The app won't start under zypak.** Try the previous runtime branch: set `runtime-version` and
+`base-version` to `24.08` in `com.anthropic.Claude.yml` and re-run `./build.sh` (which reads the
+branch from the manifest). For `simple-build.sh` it's just `RUNTIME_VERSION=24.08 ./simple-build.sh`.
+
+**Cowork / local agent mode doesn't work.** It needs `qemu-system-x86`, `ovmf` and `virtiofsd`,
+which aren't in the Flatpak runtime. Use the official `.deb` on a mutable distro if you need it.
 
 **Nothing gets layered by this guide.** If `rpm-ostree status` shows requested packages you added
-for an earlier version of these instructions (e.g. `p7zip`), you can drop them:
-`rpm-ostree uninstall p7zip p7zip-plugins`.
+for an earlier version of these instructions (e.g. `p7zip`, `nodejs`), you can drop them:
+`rpm-ostree uninstall p7zip p7zip-plugins nodejs`.

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Flatpak build for Claude Desktop using flatpak-builder
-# Requires: flatpak, flatpak-builder, 7z (7zip), node + npx
+# Flatpak build for Claude Desktop, from Anthropic's official Linux .deb,
+# using flatpak-builder.
+# Requires: flatpak, flatpak-builder, ar (binutils), tar + xz/zstd
 # Usage: ./build.sh [--no-bundle] [--keep-staging]
 
 set -e
@@ -17,20 +18,31 @@ section() { echo ""; echo "$*"; }
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 APP_ID="com.anthropic.Claude"
-RUNTIME_VERSION="24.08"
-ELECTRON_VERSION="32.2.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MANIFEST="${SCRIPT_DIR}/${APP_ID}.yml"
+
+# flatpak-builder builds against whatever the manifest says, so read the branch
+# from there rather than keeping a second copy that can drift out of sync. To
+# move runtimes, edit runtime-version and base-version in the manifest.
+RUNTIME_VERSION="$(sed -n "s/^runtime-version: *'\{0,1\}\([0-9.]*\)'\{0,1\}/\1/p" "$MANIFEST")"
+if [ -z "$RUNTIME_VERSION" ]; then
+    echo "✗ Could not read runtime-version from ${MANIFEST}." >&2
+    exit 1
+fi
 
 # Update these when Anthropic releases a new version.
-# Find the current installer URL at: https://downloads.claude.ai/releases/win32/x64/latest/
-CLAUDE_VERSION="1.3109.0"
-EXE_HASH="35cbf6530e05912137624cde0f075dc7f121fa60"
-EXE_FILE="Claude-${EXE_HASH}.exe"
-EXE_URL="https://downloads.claude.ai/releases/win32/x64/${CLAUDE_VERSION}/${EXE_FILE}"
-EXE_SHA256="616a7a1c6235709650b0dabe3a06d32f9ade08340891713bd647dff47065f230"
+# Check what's current with:  ./simple-build.sh --check-version
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.31226.0}"
+DEB_SHA256="${DEB_SHA256:-eb86fda7c8073117b29f2e9022da5ffd398b8f125e331d7d5956e9ba0e3bd6d4}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STAGING_DIR="${SCRIPT_DIR}/../claude-desktop/build"
-ELECTRON_APP_DIR="${STAGING_DIR}/electron-app"
+# Anthropic's official Linux apt repository. The pool .deb is a plain
+# electron-builder tree (its own Electron, an untouched app.asar, Linux-native
+# node-pty), so nothing here needs patching.
+APT_BASE="https://downloads.claude.ai/claude-desktop/apt/stable"
+DEB_FILE="claude-desktop_${CLAUDE_VERSION}_amd64.deb"
+DEB_URL="${APT_BASE}/pool/main/c/claude-desktop/${DEB_FILE}"
+
+STAGING_DIR="${SCRIPT_DIR}/build-staging"
 WORK_DIR="${SCRIPT_DIR}/_deb_extract"
 BUILD_DIR="${SCRIPT_DIR}/build-dir"
 REPO_DIR="${SCRIPT_DIR}/repo"
@@ -45,7 +57,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--no-bundle] [--keep-staging]"
             echo "  --no-bundle     Skip flatpak build-bundle (app installed directly via --install)"
-            echo "  --keep-staging  Keep ../claude-desktop/build/ after build (useful for debugging)"
+            echo "  --keep-staging  Keep build-staging/ after build (useful for debugging)"
             exit 0
             ;;
     esac
@@ -99,25 +111,20 @@ else
 fi
 info "flatpak-builder: $("${FB[@]}" --version 2>&1 | head -1)"
 
-if ! command -v 7z &>/dev/null; then
-    error "7z is not installed (needed to extract the Windows installer)."
+if ! command -v ar &>/dev/null; then
+    error "ar is not installed (needed to unpack the .deb)."
     echo "  Bazzite:        already in the base image — nothing to install."
-    echo "  Fedora:         sudo dnf install 7zip  (p7zip was retired)"
-    echo "  Ubuntu/Debian:  sudo apt install p7zip-full"
-    echo "  Arch:           sudo pacman -S p7zip"
+    echo "  Fedora:         sudo dnf install binutils"
+    echo "  Ubuntu/Debian:  sudo apt install binutils"
+    echo "  Arch:           sudo pacman -S binutils"
     exit 1
 fi
-info "7z: found"
+info "ar: found"
 
-if ! command -v node &>/dev/null || ! command -v npx &>/dev/null; then
-    error "node / npx is not installed (needed for asar patching)."
-    echo "  Bazzite (immutable — see BAZZITE.md for a no-reboot user-local install)"
-    echo "  Fedora (mutable):  sudo dnf install nodejs npm"
-    echo "  Ubuntu/Debian:     sudo apt install nodejs npm"
-    echo "  Arch:              sudo pacman -S nodejs npm"
+if ! command -v tar &>/dev/null; then
+    error "tar is not installed."
     exit 1
 fi
-info "node: $(node --version)"
 
 if ! command -v wget &>/dev/null && ! command -v curl &>/dev/null; then
     error "Neither wget nor curl is installed. Please install one."
@@ -130,7 +137,7 @@ section "📦 Checking Flatpak runtimes..."
 install_runtime_if_missing() {
     local ref="$1"
     # Match the exact branch: a bare name grep would match a different runtime
-    # version (e.g. 25.08) and silently skip installing the one we need.
+    # version (e.g. 24.08) and silently skip installing the one we need.
     if ! flatpak info "$ref" &>/dev/null; then
         warn "${ref} not found — installing from flathub..."
         flatpak install -y --noninteractive flathub "${ref}" || {
@@ -147,171 +154,126 @@ install_runtime_if_missing "org.freedesktop.Platform//${RUNTIME_VERSION}"
 install_runtime_if_missing "org.freedesktop.Sdk//${RUNTIME_VERSION}"
 install_runtime_if_missing "org.electronjs.Electron2.BaseApp//${RUNTIME_VERSION}"
 
-# ── 3. Download Electron + Windows installer ─────────────────────────────────
-section "⬇️  Fetching Electron ${ELECTRON_VERSION}..."
+# ── 3. Download the official .deb ─────────────────────────────────────────────
+section "⬇️  Fetching Claude Desktop v${CLAUDE_VERSION}..."
 
 cd "$SCRIPT_DIR"
 
-ELECTRON_FILE="${SCRIPT_DIR}/electron-v${ELECTRON_VERSION}-linux-x64.zip"
-ELECTRON_URL="https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/$(basename "$ELECTRON_FILE")"
-if [ -f "$ELECTRON_FILE" ]; then
-    info "$(basename "$ELECTRON_FILE") already downloaded — skipping."
+if [ -f "$DEB_FILE" ]; then
+    info "${DEB_FILE} already downloaded — skipping."
 else
+    info "Downloading ${DEB_URL} ..."
     if command -v wget &>/dev/null; then
-        wget -q --show-progress -O "$ELECTRON_FILE" "$ELECTRON_URL"
-    else
-        curl -L --progress-bar -o "$ELECTRON_FILE" "$ELECTRON_URL"
-    fi
-fi
-
-section "⬇️  Fetching Claude Desktop v${CLAUDE_VERSION}..."
-
-if [ -f "$EXE_FILE" ]; then
-    info "${EXE_FILE} already downloaded — skipping."
-else
-    info "Downloading ${EXE_URL} ..."
-    if command -v wget &>/dev/null; then
-        wget -q --show-progress -O "$EXE_FILE" "$EXE_URL" || {
-            error "Download failed. Check that the version/URL constants at the top of this script are current."
-            rm -f "$EXE_FILE"
+        wget -q --show-progress -O "$DEB_FILE" "$DEB_URL" || {
+            error "Download failed. Check the current version with: ./simple-build.sh --check-version"
+            rm -f "$DEB_FILE"
             exit 1
         }
     else
-        curl -L --progress-bar -o "$EXE_FILE" "$EXE_URL" || {
-            error "Download failed. Check that the version/URL constants at the top of this script are current."
-            rm -f "$EXE_FILE"
+        curl -fL --progress-bar -o "$DEB_FILE" "$DEB_URL" || {
+            error "Download failed. Check the current version with: ./simple-build.sh --check-version"
+            rm -f "$DEB_FILE"
             exit 1
         }
     fi
 fi
 
-# Verify checksum
 info "Verifying checksum..."
-echo "${EXE_SHA256}  ${EXE_FILE}" | sha256sum -c --quiet || {
+echo "${DEB_SHA256}  ${DEB_FILE}" | sha256sum -c --quiet || {
     error "SHA-256 mismatch — the download may be corrupt or the constants need updating."
-    rm -f "$EXE_FILE"
+    rm -f "$DEB_FILE"
     exit 1
 }
 info "Checksum OK."
 
-# ── 4. Extract installer → nupkg → app.asar ───────────────────────────────────
-section "📂 Extracting installer..."
+# ── 4. Extract the .deb ───────────────────────────────────────────────────────
+section "📂 Extracting the package..."
 
 rm -rf "$WORK_DIR"
-mkdir -p "${WORK_DIR}/exe"
-cp "$EXE_FILE" "${WORK_DIR}/"
-cd "${WORK_DIR}/exe"
+mkdir -p "${WORK_DIR}/root"
 
-info "Extracting NSIS installer with 7z..."
-7z x -y "${WORK_DIR}/${EXE_FILE}" > /dev/null
-
-# Find the Squirrel nupkg bundled inside the NSIS installer
-NUPKG=$(find . -maxdepth 2 -name "AnthropicClaude-*.nupkg" | head -1)
-if [ -z "$NUPKG" ]; then
-    error "Could not find AnthropicClaude-*.nupkg inside the installer."
+# The payload member is data.tar.xz today; read its real name so a switch to
+# .zst or .gz does not break the build.
+DATA_MEMBER="$(ar t "$DEB_FILE" | grep '^data\.tar' | head -1)"
+if [ -z "$DATA_MEMBER" ]; then
+    error "No data.tar.* member in ${DEB_FILE}."
     exit 1
 fi
-info "Found nupkg: $(basename "$NUPKG")"
 
-mkdir -p "${WORK_DIR}/nupkg"
-info "Extracting nupkg..."
-7z x -y "$NUPKG" -o"${WORK_DIR}/nupkg" > /dev/null
+case "$DATA_MEMBER" in
+    *.xz)  TAR_DECOMP=(--xz) ;;
+    *.zst) TAR_DECOMP=(--zstd) ;;
+    *.gz)  TAR_DECOMP=(--gzip) ;;
+    *.bz2) TAR_DECOMP=(--bzip2) ;;
+    *.tar) TAR_DECOMP=() ;;
+    *)     error "Unknown compression for ${DATA_MEMBER}."; exit 1 ;;
+esac
 
-# Locate app.asar (typically at lib/net45/resources/app.asar)
-APP_ASAR=$(find "${WORK_DIR}/nupkg" -name "app.asar" | grep -v "unpacked" | head -1)
-if [ -z "$APP_ASAR" ]; then
-    error "Could not find app.asar inside the nupkg."
+ar p "$DEB_FILE" "$DATA_MEMBER" | tar -x "${TAR_DECOMP[@]}" -C "${WORK_DIR}/root"
+info "Unpacked ${DATA_MEMBER}."
+
+DEB_APP_DIR="${WORK_DIR}/root/usr/lib/claude-desktop"
+DEB_SHARE_DIR="${WORK_DIR}/root/usr/share"
+if [ ! -f "${DEB_APP_DIR}/resources/app.asar" ]; then
+    error "${DEB_APP_DIR}/resources/app.asar is missing — the package layout changed."
     exit 1
 fi
-APP_ASAR_DIR="$(dirname "$APP_ASAR")"
-info "Found app.asar at: ${APP_ASAR}"
+info "Found the app tree (Electron $(cat "${DEB_APP_DIR}/version" 2>/dev/null || echo '?'))."
 
-# Find icon (search broadly in case filename changes across versions)
-ICON_SRC=$(find "${WORK_DIR}/nupkg" -name "*.png" | grep -i "256\|icon\|claude" | head -1)
-if [ -z "$ICON_SRC" ]; then
-    ICON_SRC=$(find "${WORK_DIR}/nupkg" -name "*.png" | head -1)
-fi
-if [ -z "$ICON_SRC" ]; then
-    error "Could not find an icon in the extracted installer."
-    exit 1
-fi
-info "Found icon: $(basename "$ICON_SRC")"
-
-cd "$SCRIPT_DIR"
-
-# ── 5. Patch app.asar (native module stub) ───────────────────────────────────
-section "🔧 Patching app.asar for Linux..."
-
-ASAR_CONTENTS="${WORK_DIR}/app.asar.contents"
-PATCHED_ASAR="${WORK_DIR}/app_patched.asar"
-
-info "Extracting app.asar (using npx @electron/asar)..."
-npx --yes @electron/asar extract "$APP_ASAR" "$ASAR_CONTENTS"
-
-# Replace the Windows-only native module with a Linux JS stub
-STUB_DIR="${ASAR_CONTENTS}/node_modules/@ant/claude-native"
-mkdir -p "$STUB_DIR"
-cp "${SCRIPT_DIR}/scripts/claude-native-stub.js" "${STUB_DIR}/index.js"
-cat > "${STUB_DIR}/package.json" << 'PKGEOF'
-{"name":"@ant/claude-native","version":"1.0.0","main":"index.js"}
-PKGEOF
-info "Native module stub installed."
-
-info "Repacking app.asar..."
-# --unpack '**/*.node' keeps native binaries outside the archive so Electron can load them
-npx --yes @electron/asar pack "$ASAR_CONTENTS" "$PATCHED_ASAR" --unpack '**/*.node'
-info "app.asar repacked."
-
-# ── 6. Stage files for flatpak-builder ───────────────────────────────────────
+# ── 5. Stage files for flatpak-builder ───────────────────────────────────────
 section "📁 Staging files for flatpak-builder..."
 
 rm -rf "$STAGING_DIR"
-mkdir -p "$ELECTRON_APP_DIR"
+mkdir -p "${STAGING_DIR}/icons"
 
-# The runtime's BaseApp supplies zypak and Electron's dependencies, but not
-# Electron itself — it has to be bundled.
-info "Extracting Electron ${ELECTRON_VERSION}..."
-unzip -q "$ELECTRON_FILE" -d "$ELECTRON_APP_DIR"
+info "Copying the app tree..."
+cp -r "$DEB_APP_DIR" "${STAGING_DIR}/claude-desktop"
 
-# Electron derives app.isPackaged from basename(process.execPath): a binary
-# still named "electron" reports isPackaged=false, and Claude then looks for its
-# locale files inside app.asar instead of in resources/ and dies with ENOENT.
-info "Renaming electron binary (makes app.isPackaged true)..."
-mv "${ELECTRON_APP_DIR}/electron" "${ELECTRON_APP_DIR}/claude-desktop"
+# chrome-sandbox is SUID root and unusable in a sandbox; zypak supersedes it.
+rm -f "${STAGING_DIR}/claude-desktop/chrome-sandbox"
 
-# app.asar must sit at resources/app.asar next to the binary — that is where
-# Electron looks for it, and it makes process.resourcesPath point at resources/.
-mkdir -p "${ELECTRON_APP_DIR}/resources"
-
-info "Copying patched app.asar..."
-cp "$PATCHED_ASAR" "${ELECTRON_APP_DIR}/resources/app.asar"
-
-# Copy app.asar.unpacked if produced (contains any unpacked .node files)
-UNPACKED_DIR="${WORK_DIR}/app_patched.asar.unpacked"
-if [ -d "$UNPACKED_DIR" ]; then
-    info "Copying app.asar.unpacked/..."
-    cp -r "$UNPACKED_DIR" "${ELECTRON_APP_DIR}/resources/app.asar.unpacked"
-fi
-
-# APP_ASAR_DIR *is* the Windows resources/ dir, so its other contents (locale
-# JSONs, fonts, migrations) belong next to app.asar. Windows .exe helpers do not.
-info "Copying bundled resources (locales, fonts, migrations)..."
-find "$APP_ASAR_DIR" -mindepth 1 -maxdepth 1 \
-    ! -name 'app.asar' ! -name 'app.asar.unpacked' ! -name '*.exe' \
-    -exec cp -r {} "${ELECTRON_APP_DIR}/resources/" \;
-
-if [ ! -f "${ELECTRON_APP_DIR}/resources/en-US.json" ]; then
-    error "resources/en-US.json is missing — the app would fail to launch."
+# The package ships proper hicolor icons (16–256). Flatpak requires every
+# exported icon to be named after the app ID.
+info "Copying icons..."
+icon_count=0
+for src in "$DEB_SHARE_DIR"/icons/hicolor/*/apps/claude-desktop.png; do
+    [ -f "$src" ] || continue
+    size_dir="$(basename "$(dirname "$(dirname "$src")")")"
+    install -Dm644 "$src" "${STAGING_DIR}/icons/hicolor/${size_dir}/apps/${APP_ID}.png"
+    icon_count=$((icon_count + 1))
+done
+if [ "$icon_count" -eq 0 ]; then
+    error "No hicolor icons found in the package."
     exit 1
 fi
-info "Locale files staged."
+info "${icon_count} icon sizes staged."
 
-info "Copying icon..."
-cp "$ICON_SRC" "${STAGING_DIR}/claude_6_256x256x32.png"
+# Ship the package's own desktop entry — it carries the claude:// scheme
+# handler, the .mcpb/.skill MIME types and the launcher actions. Only the icon
+# name needs rewriting to the app ID. Exec= is rewritten by build-export.
+info "Staging desktop entry..."
+DESKTOP_SRC="${DEB_SHARE_DIR}/applications/${APP_ID}.desktop"
+if [ ! -f "$DESKTOP_SRC" ]; then
+    error "${APP_ID}.desktop is missing from the package."
+    exit 1
+fi
+sed 's/^Icon=claude-desktop$/Icon='"${APP_ID}"'/' "$DESKTOP_SRC" \
+    > "${STAGING_DIR}/${APP_ID}.desktop"
 
+for required in \
+    "claude-desktop" \
+    "resources/app.asar" \
+    "resources/en-US.json" \
+    "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/linux-x64/pty.node"
+do
+    if [ ! -e "${STAGING_DIR}/claude-desktop/${required}" ]; then
+        error "Missing ${required} — the app would not work."
+        exit 1
+    fi
+done
 info "Staging complete: ${STAGING_DIR}"
 
-# ── 7. flatpak-builder ────────────────────────────────────────────────────────
+# ── 6. flatpak-builder ────────────────────────────────────────────────────────
 section "🔧 Running flatpak-builder..."
 
 cd "$SCRIPT_DIR"
@@ -327,7 +289,7 @@ cd "$SCRIPT_DIR"
 
 info "Build complete."
 
-# ── 8. Export & bundle ────────────────────────────────────────────────────────
+# ── 7. Export & bundle ────────────────────────────────────────────────────────
 if [ "$NO_BUNDLE" = false ]; then
     section "📤 Exporting to repository..."
     rm -rf "$REPO_DIR"

@@ -1,9 +1,9 @@
 app-id: com.anthropic.Claude
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 base: org.electronjs.Electron2.BaseApp
-base-version: '24.08'
+base-version: '25.08'
 command: claude-desktop
 separate-locales: false
 
@@ -25,10 +25,11 @@ finish-args:
   - --filesystem=xdg-config/claude:create
   # Session bus for desktop integration
   - --socket=session-bus
-  # System bus for some desktop features
-  - --system-talk-name=org.freedesktop.Notifications
   # Allow desktop notifications
   - --talk-name=org.freedesktop.Notifications
+  # Credential storage (the app links against libsecret)
+  - --talk-name=org.freedesktop.secrets
+  # Tray icon
   - --talk-name=org.kde.StatusNotifierWatcher
   # Allow file picker dialogs
   - --talk-name=org.freedesktop.portal.FileChooser
@@ -37,44 +38,41 @@ modules:
   - name: claude-desktop
     buildsystem: simple
     build-commands:
-      # Create directory structure
-      - mkdir -p /app/lib/claude-desktop
-      - mkdir -p /app/bin
-      - mkdir -p /app/share/applications
-      - mkdir -p /app/share/icons/hicolor/256x256/apps
-      
-      # Copy the staged Electron tree: the renamed binary plus resources/app.asar
-      # and the locale files the app reads from process.resourcesPath.
-      - cp -r electron-app/. /app/lib/claude-desktop/
+      # The staged tree comes straight out of Anthropic's official Linux .deb
+      # (/usr/lib/claude-desktop): its own Electron binary, an untouched
+      # app.asar, locale JSONs, and the Linux node-pty prebuild. chrome-sandbox
+      # is already stripped by build.sh — zypak supersedes it.
+      - mkdir -p /app/lib
+      - cp -r staging/claude-desktop /app/lib/claude-desktop
 
-      # Install icons
-      - install -Dm644 claude_6_256x256x32.png /app/share/icons/hicolor/256x256/apps/com.anthropic.Claude.png
+      # Icons, already renamed to the app ID at staging time (16–256px).
+      # Copy into an existing hicolor/, or cp would create /app/share/icons
+      # *as* hicolor and the icons would never be exported.
+      - mkdir -p /app/share/icons/hicolor
+      - cp -r staging/icons/hicolor/. /app/share/icons/hicolor/
 
       # Create launcher script. No app.asar argument: Electron finds
-      # resources/app.asar next to the binary on its own.
+      # resources/app.asar next to the binary on its own, and the binary is
+      # already named claude-desktop, so app.isPackaged is true.
       - |
+        mkdir -p /app/bin
         cat > /app/bin/claude-desktop << 'EOF'
         #!/bin/sh
         export TMPDIR="$XDG_RUNTIME_DIR/app/$FLATPAK_ID"
         exec zypak-wrapper /app/lib/claude-desktop/claude-desktop --ozone-platform-hint=auto "$@"
         EOF
       - chmod +x /app/bin/claude-desktop
-      
-      # Install desktop file
-      - install -Dm644 com.anthropic.Claude.desktop /app/share/applications/com.anthropic.Claude.desktop
-      
-      # Install metainfo
+
+      # Install the package's own desktop entry (claude:// handler, MIME types,
+      # launcher actions) and this repo's AppStream metadata
+      - install -Dm644 staging/com.anthropic.Claude.desktop /app/share/applications/com.anthropic.Claude.desktop
       - install -Dm644 com.anthropic.Claude.metainfo.xml /app/share/metainfo/com.anthropic.Claude.metainfo.xml
-    
+
     sources:
       # dest keeps the staged tree in its own subdir so the build-commands can
-      # copy it wholesale without sweeping up the icon/desktop/metainfo files.
+      # copy it wholesale without sweeping up the metainfo file.
       - type: dir
-        path: ../claude-desktop/build/electron-app
-        dest: electron-app
-      - type: file
-        path: ../claude-desktop/build/claude_6_256x256x32.png
-      - type: file
-        path: com.anthropic.Claude.desktop
+        path: build-staging
+        dest: staging
       - type: file
         path: com.anthropic.Claude.metainfo.xml

@@ -2,6 +2,17 @@
 
 This directory contains the Flatpak manifest and build configuration for Claude Desktop, allowing you to run Claude on any Linux distribution (not just Debian-based ones).
 
+It repackages **Anthropic's official Claude Desktop for Linux build** — the `.deb` from
+`https://downloads.claude.ai/claude-desktop/apt/stable` — into a Flatpak. The app tree is
+installed as shipped: Anthropic's own Electron binary, an untouched `app.asar`, and the
+Linux-native `node-pty`. Nothing is patched.
+
+> **On Ubuntu 22.04+/Debian 12+, use Anthropic's apt repository instead** — it's the officially
+> supported path and it updates itself. See
+> [Install Claude Desktop](https://support.claude.com/en/articles/10065433-install-claude-desktop).
+> This Flatpak is for everything else: Fedora, Arch, openSUSE, and immutable distros like Bazzite
+> and Silverblue.
+
 ## What is Flatpak?
 
 Flatpak is a universal packaging format that works across all Linux distributions. Unlike .deb packages that only work on Debian/Ubuntu, Flatpaks work on Fedora, Arch, openSUSE, and any other Linux distro.
@@ -11,18 +22,18 @@ Flatpak is a universal packaging format that works across all Linux distribution
 1. **Flatpak** must be installed on your system
 2. **flatpak-builder** — only for `./build.sh`; `./simple-build.sh` does without it
 3. **Flathub** repository should be enabled
-4. **7z**, **node/npx**, and **unzip**, to unpack and patch the Windows installer
+4. **`ar`** (binutils) and **`tar`**, to unpack the `.deb`
 
 ### Installing prerequisites on Fedora:
 ```bash
-sudo dnf install flatpak flatpak-builder 7zip nodejs npm unzip
+sudo dnf install flatpak flatpak-builder binutils tar
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 ```
 
 ### Installing prerequisites on other distros:
-- **Ubuntu/Debian**: `sudo apt install flatpak flatpak-builder p7zip-full nodejs npm unzip`
-- **Arch**: `sudo pacman -S flatpak flatpak-builder p7zip nodejs npm unzip`
-- **openSUSE**: `sudo zypper install flatpak flatpak-builder p7zip nodejs npm unzip`
+- **Ubuntu/Debian**: `sudo apt install flatpak flatpak-builder binutils tar`
+- **Arch**: `sudo pacman -S flatpak flatpak-builder binutils tar`
+- **openSUSE**: `sudo zypper install flatpak flatpak-builder binutils tar`
 
 On immutable systems (Bazzite, Silverblue), see [BAZZITE.md](BAZZITE.md) — none of this
 needs layering or a reboot.
@@ -63,11 +74,30 @@ cd ~/src/claude-desktop-flatpak
 ./simple-build.sh
 ```
 
+> **Not usable on flatpak 1.18.2.** That release can't run `build-init --base` on an
+> SELinux-enforcing system ([flatpak#6818](https://github.com/flatpak/flatpak/issues/6818), fixed
+> in 1.18.3); the script detects it and tells you to use `./build.sh`, which is unaffected.
+
 Both methods will:
 1. Check and install the required Flatpak runtimes
-2. Download Electron and the Claude Desktop Windows installer
-3. Patch `app.asar` for Linux and bundle it with Electron
+2. Download the pinned official Claude Desktop `.deb` and verify its SHA-256
+3. Unpack it and install `/usr/lib/claude-desktop` plus its icons and desktop entry
 4. Create a flatpak bundle file (`claude-desktop.flatpak`)
+
+### Bumping the Claude Desktop version
+
+The version is pinned in both scripts (`CLAUDE_VERSION` and `DEB_SHA256`). To see what's current:
+
+```bash
+./simple-build.sh --check-version
+```
+
+It reads Anthropic's apt index and prints the exact constants to paste in. You can also test a
+release without editing anything:
+
+```bash
+CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
+```
 
 ## Installing the Flatpak
 
@@ -98,7 +128,23 @@ The Flatpak includes these permissions:
 - **GPU acceleration**: For better performance
 - **Audio**: For any audio features
 - **X11/Wayland**: For windowing system
-- **Desktop integration**: For notifications and file pickers
+- **Desktop integration**: For notifications, tray icon and file pickers
+- **Secrets service**: For credential storage (the app links against libsecret)
+
+## Known limitations of the Flatpak
+
+These are sandbox consequences, not bugs in the packaging:
+
+- **Cowork / local agent mode does not work.** It needs `qemu-system-x86`, `ovmf` and `virtiofsd`,
+  which aren't in the Flatpak runtime.
+- **The bundled GNOME search provider does not register**, since it would have to own a D-Bus name
+  outside the sandbox. Harmless.
+- **The app can't generate extra launcher entries.** It looks for its own entry at the hardcoded
+  `/usr/share/applications/com.anthropic.Claude.desktop`, which inside the sandbox belongs to the
+  runtime, and logs `osEntryPoints: packaged desktop entry not found`. The main launcher, its
+  actions and the `claude://` handler are unaffected — Flatpak exports those itself.
+- **No self-updating.** The app's own update mechanism points at apt; updates come from rebuilding
+  this Flatpak.
 
 ## Updating
 
@@ -145,11 +191,16 @@ Edit `com.anthropic.Claude.yml` and add finish-args as needed.
 
 ## File Structure
 
-- `com.anthropic.Claude.yml` - Main Flatpak manifest
-- `com.anthropic.Claude.desktop` - Desktop entry file
+- `com.anthropic.Claude.yml` - Main Flatpak manifest (used by `build.sh`)
 - `com.anthropic.Claude.metainfo.xml` - AppStream metadata
-- `build.sh` - Automated build script
+- `build.sh` - Build via flatpak-builder
+- `simple-build.sh` - Build via plain `flatpak build-*` commands
+- `BAZZITE.md` - Notes for immutable distros
 - `README.md` - This file
+
+The desktop entry comes from the official `.deb` (with only its `Icon=` line rewritten to the
+app ID), so the `claude://` URL handler, `.mcpb`/`.skill` MIME types and launcher actions all
+carry over.
 
 ## Distribution
 
@@ -173,7 +224,7 @@ Feel free to modify the manifest to suit your needs. Common modifications:
 
 - This is a community-created Flatpak configuration
 - Claude Desktop is developed by Anthropic
-- Based on version 0.14.10 of the Debian package
+- Built from Anthropic's official Linux `.deb`, version 2.31226.0 (Electron 44.4.3)
 
 ## License
 
