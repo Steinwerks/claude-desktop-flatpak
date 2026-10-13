@@ -5,6 +5,15 @@ All notable changes to the Claude Desktop Flatpak project will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-10-11
+
+### Changed
+- Claude Desktop 2.31226.0 → 2.31226.1
+
+### Fixed
+- `--check-version` dropped the last entry in the apt index, which is the newest release,
+  and so reported an outdated pin as up to date
+
 ## [2.0.0] - 2026-10-11
 
 ### Changed

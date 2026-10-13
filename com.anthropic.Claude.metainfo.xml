@@ -24,6 +24,11 @@
   <developer_name>Anthropic</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.31226.1" date="2026-10-11">
+      <description>
+        <p>Updated to Claude Desktop 2.31226.1</p>
+      </description>
+    </release>
     <release version="2.31226.0" date="2026-10-11">
       <description>
         <p>Repackaged from Anthropic's official Claude Desktop for Linux build</p>

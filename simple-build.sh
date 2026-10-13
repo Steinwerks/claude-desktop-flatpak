@@ -17,8 +17,8 @@ RUNTIME_VERSION="${RUNTIME_VERSION:-25.08}"
 # Both can be overridden from the environment to test another release without
 # editing this file, e.g.
 #   CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
-CLAUDE_VERSION="${CLAUDE_VERSION:-2.31226.0}"
-DEB_SHA256="${DEB_SHA256:-eb86fda7c8073117b29f2e9022da5ffd398b8f125e331d7d5956e9ba0e3bd6d4}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.31226.1}"
+DEB_SHA256="${DEB_SHA256:-5a9bebdfcb1df6ce38767b373f3a7fabf77156a2ddd8a3f5d04961da5bde305e}"
 
 # Anthropic's official Linux apt repository. The pool .deb is a plain
 # electron-builder tree (its own Electron, an untouched app.asar, Linux-native
@@ -35,9 +35,10 @@ BUILD_DIR="simple-build"
 
 # Newest version in the apt index, as "<version> <sha256>". The index is not
 # sorted by version, and the components are not zero-padded, so sort -V.
+# The final stanza has no trailing blank line, so flush it in END.
 resolve_latest_release() {
     curl -fsSL "$PACKAGES_URL" \
-        | awk '/^Version:/{v=$2} /^SHA256:/{s=$2} /^$/{if(v)print v, s; v=""}' \
+        | awk '/^Version:/{v=$2} /^SHA256:/{s=$2} /^$/{if(v)print v, s; v=""} END{if(v)print v, s}' \
         | sort -V \
         | tail -1
 }
