@@ -17,8 +17,8 @@ RUNTIME_VERSION="${RUNTIME_VERSION:-25.08}"
 # Both can be overridden from the environment to test another release without
 # editing this file, e.g.
 #   CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
-CLAUDE_VERSION="${CLAUDE_VERSION:-2.31226.1}"
-DEB_SHA256="${DEB_SHA256:-5a9bebdfcb1df6ce38767b373f3a7fabf77156a2ddd8a3f5d04961da5bde305e}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-5.11492.5}"
+DEB_SHA256="${DEB_SHA256:-b96208b207e450b740f7dbe304f6077fed80e7f3d37ddd545991c4e8201564cf}"
 
 # Anthropic's official Linux apt repository. The pool .deb is a plain
 # electron-builder tree (its own Electron, an untouched app.asar, Linux-native
@@ -292,7 +292,6 @@ APP_FILES="$BUILD_DIR/files/lib/claude-desktop"
 for required in \
     "claude-desktop" \
     "resources/app.asar" \
-    "resources/en-US.json" \
     "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/linux-x64/pty.node"
 do
     if [ ! -e "${APP_FILES}/${required}" ]; then
@@ -304,7 +303,7 @@ if [ -e "${APP_FILES}/chrome-sandbox" ]; then
     echo "❌ chrome-sandbox is still present."
     exit 1
 fi
-echo "  ✓ App binary, app.asar, locales and the Linux node-pty prebuild are in place."
+echo "  ✓ App binary, app.asar and the Linux node-pty prebuild are in place."
 
 # ── Finish, export, bundle ────────────────────────────────────────────────────
 echo ""

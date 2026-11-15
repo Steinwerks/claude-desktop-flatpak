@@ -5,6 +5,13 @@ All notable changes to the Claude Desktop Flatpak project will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-11-14
+
+### Changed
+- Claude Desktop 2.31226.1 → 5.11492.5; bundled Electron 44.4.3 → 45.2.1
+- The staged-tree sanity check no longer requires `resources/en-US.json`: since 5.x the locale
+  JSONs are packed inside `app.asar` rather than shipped loose
+
 ## [2.0.1] - 2026-10-11
 
 ### Changed
