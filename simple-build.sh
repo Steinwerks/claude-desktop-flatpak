@@ -269,6 +269,14 @@ exec zypak-wrapper /app/lib/claude-desktop/claude-desktop --ozone-platform-hint=
 EOF
 chmod +x "$BUILD_DIR/files/bin/claude-desktop"
 
+echo "  → Installing MCP host-command passthrough..."
+# Custom MCP servers name host tools (npx, uvx, docker...) that the runtime
+# lacks; these symlinks hand them to the host. See claude-host-command.
+install -m755 claude-host-command "$BUILD_DIR/files/bin/claude-host-command"
+for cmd in node npm npx pnpm pnpx yarn bun bunx deno uv uvx docker podman; do
+    ln -s claude-host-command "$BUILD_DIR/files/bin/$cmd"
+done
+
 echo "  → Installing desktop file..."
 # Ship the package's own desktop entry — it carries the claude:// scheme
 # handler, the .mcpb/.skill MIME types and the launcher actions. Only the icon
@@ -323,6 +331,7 @@ flatpak build-finish "$BUILD_DIR" \
     --talk-name=org.freedesktop.secrets \
     --talk-name=org.kde.StatusNotifierWatcher \
     --talk-name=org.freedesktop.portal.FileChooser \
+    --talk-name=org.freedesktop.Flatpak \
     --command=claude-desktop
 
 echo "📤 Exporting to repository..."

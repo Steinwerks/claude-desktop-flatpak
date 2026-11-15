@@ -1,0 +1,45 @@
+#!/bin/bash
+# Runs an MCP server's command on the host instead of inside the sandbox.
+#
+# Custom MCP servers in claude_desktop_config.json name a command like npx,
+# uvx or docker, which the app looks up on its PATH. Those tools live on the
+# host, not in the Flatpak runtime, so /app/bin carries a symlink to this
+# script under each of their names. A copy installed inside the sandbox
+# (e.g. node under ~/.nvm) still comes first on the app's PATH and runs as is.
+#
+# The command goes through the host user's login shell so it sees the same
+# PATH as a terminal would (Homebrew, nvm, ~/.local/bin, ...).
+
+cmd="${0##*/}"
+
+# The app launches MCP servers with only a few variables (HOME, PATH, ...),
+# so flatpak-spawn would not find the session bus without this.
+: "${DBUS_SESSION_BUS_ADDRESS:=unix:path=/run/flatpak/bus}"
+export DBUS_SESSION_BUS_ADDRESS
+
+# Forward the server's environment (API keys from the config's "env" block,
+# proxy settings), minus what only makes sense inside the sandbox.
+env_args=()
+while IFS= read -r -d '' entry; do
+    name="${entry%%=*}"
+    case "$name" in
+        PATH|LD_*|FLATPAK_*|ZYPAK_*|container|TMPDIR|PWD|OLDPWD|SHLVL|_|\
+        DBUS_SESSION_BUS_ADDRESS|\
+        XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|XDG_STATE_HOME|\
+        XDG_CONFIG_DIRS|XDG_DATA_DIRS|GIO_*|GDK_*|GTK_*|GST_*|GI_TYPELIB_PATH|\
+        GSETTINGS_*|PYTHONUSERBASE|ELECTRON_*|CHROME_*)
+            continue ;;
+    esac
+    env_args+=("--env=${entry}")
+done < <(env -0)
+
+# Prefer the user's own shell for its login profile; anything without a
+# POSIX-style -lc (fish, nushell) falls back to bash.
+case "${SHELL##*/}" in
+    bash|zsh) host_shell="$SHELL" ;;
+    *)        host_shell=/bin/bash ;;
+esac
+
+# --watch-bus ends the host process if the app goes away without stopping it.
+exec flatpak-spawn --host --watch-bus --directory="$PWD" "${env_args[@]}" \
+    "$host_shell" -lc 'exec "$@"' "$cmd" "$cmd" "$@"

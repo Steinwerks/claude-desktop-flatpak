@@ -33,6 +33,8 @@ finish-args:
   - --talk-name=org.kde.StatusNotifierWatcher
   # Allow file picker dialogs
   - --talk-name=org.freedesktop.portal.FileChooser
+  # Run custom MCP servers' commands (npx, uvx, docker...) on the host
+  - --talk-name=org.freedesktop.Flatpak
 
 modules:
   - name: claude-desktop
@@ -63,6 +65,14 @@ modules:
         EOF
       - chmod +x /app/bin/claude-desktop
 
+      # Host passthrough for the commands custom MCP servers usually name.
+      # Nothing by these names ships in the runtime, so nothing is shadowed.
+      - install -Dm755 claude-host-command /app/bin/claude-host-command
+      - |
+        for cmd in node npm npx pnpm pnpx yarn bun bunx deno uv uvx docker podman; do
+          ln -s claude-host-command /app/bin/$cmd
+        done
+
       # Install the package's own desktop entry (claude:// handler, MIME types,
       # launcher actions) and this repo's AppStream metadata
       - install -Dm644 staging/com.anthropic.Claude.desktop /app/share/applications/com.anthropic.Claude.desktop
@@ -76,3 +86,5 @@ modules:
         dest: staging
       - type: file
         path: com.anthropic.Claude.metainfo.xml
+      - type: file
+        path: claude-host-command

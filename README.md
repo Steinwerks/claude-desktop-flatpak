@@ -169,7 +169,34 @@ Claude Desktop with Desktop Commander will work inside the Flatpak, but with the
 
 1. **File access**: The Flatpak has access to your home directory by default
 2. **System commands**: Will work but run in the Flatpak sandbox context
-3. **MCP servers**: Can be configured in `~/.config/claude/` as usual
+3. **MCP servers**: See [Custom MCP servers](#custom-mcp-servers) below
+
+## Custom MCP servers
+
+The app keeps its config inside the Flatpak's data directory, not `~/.config`:
+
+```
+~/.var/app/com.anthropic.Claude/config/Claude/claude_desktop_config.json
+```
+
+Recent Claude Desktop versions list config-file servers in **Settings → Extensions** next to
+installed `.mcpb` extensions. That is where the app puts them; it is not a Flatpak quirk.
+
+The commands servers usually name (`node`, `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun`, `bunx`,
+`deno`, `uv`, `uvx`, `docker`, `podman`) are not in the Flatpak runtime, so the Flatpak hands
+them to the host via `flatpak-spawn --host`. They run through your login shell, so they find
+the same tools a terminal would (Homebrew, nvm, `~/.local/bin`, …), and the config's `env`
+block is passed along. This needs `--talk-name=org.freedesktop.Flatpak`, which lets the app run
+any command on the host. To turn the passthrough off:
+
+```bash
+flatpak override --user --no-talk-name=org.freedesktop.Flatpak com.anthropic.Claude
+```
+
+Use bare command names (`"command": "npx"`), not absolute host paths like
+`/home/linuxbrew/.linuxbrew/bin/npx`: the app checks absolute paths inside the sandbox, so it
+refuses one that only exists on the host. Other host commands can be wrapped the same way, as
+in `"command": "flatpak-spawn", "args": ["--host", "my-server"]`.
 
 ## Troubleshooting
 

@@ -5,6 +5,21 @@ All notable changes to the Claude Desktop Flatpak project will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Custom MCP servers in `claude_desktop_config.json` failed to launch because their commands
+  (`npx`, `uvx`, `docker`, …) don't exist in the Flatpak runtime. Those names now run on the
+  host through the user's login shell (`claude-host-command`, `flatpak-spawn --host`), with the
+  server's `env` passed along
+
+### Added
+- `--talk-name=org.freedesktop.Flatpak` for the MCP host-command passthrough
+
+### Docs
+- README pointed MCP config at `~/.config/claude/`; the app reads
+  `~/.var/app/com.anthropic.Claude/config/Claude/claude_desktop_config.json`
+
 ## [2.1.0] - 2026-11-14
 
 ### Changed
