@@ -155,6 +155,23 @@ To update to a new version, simply rebuild and reinstall:
 flatpak update --user com.anthropic.Claude
 ```
 
+### Automatic updates
+
+The app's own updater is off on Linux, so `auto-update.sh` does the job instead. Run once, it
+checks Anthropic's apt index, and if there is a newer release it rebuilds with `simple-build.sh`,
+reinstalls the Flatpak, bumps the pins in both scripts (left uncommitted) and sends a desktop
+notification. A failed build also notifies, and the installed app is left as it was.
+
+To run it daily as a systemd user timer:
+
+```bash
+./auto-update.sh --install     # enable the timer
+./auto-update.sh --uninstall   # remove it
+journalctl --user -u claude-desktop-update.service   # see what it did
+```
+
+The timer runs the script from wherever this checkout is, so keep the checkout in place.
+
 ## Uninstalling
 
 To remove the Flatpak:
@@ -222,6 +239,7 @@ Edit `com.anthropic.Claude.yml` and add finish-args as needed.
 - `com.anthropic.Claude.metainfo.xml` - AppStream metadata
 - `build.sh` - Build via flatpak-builder
 - `simple-build.sh` - Build via plain `flatpak build-*` commands
+- `auto-update.sh` - Rebuild and reinstall when a new release is out; `--install` adds a daily timer
 - `BAZZITE.md` - Notes for immutable distros
 - `README.md` - This file
 
