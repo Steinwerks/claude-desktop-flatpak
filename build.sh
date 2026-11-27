@@ -32,8 +32,8 @@ fi
 
 # Update these when Anthropic releases a new version.
 # Check what's current with:  ./simple-build.sh --check-version
-CLAUDE_VERSION="${CLAUDE_VERSION:-5.11492.5}"
-DEB_SHA256="${DEB_SHA256:-b96208b207e450b740f7dbe304f6077fed80e7f3d37ddd545991c4e8201564cf}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-6.28899.6}"
+DEB_SHA256="${DEB_SHA256:-7e381601d86570149643d52e9b89c26575ab12fa788aa41ffdd4cca5b0638cf8}"
 
 # Anthropic's official Linux apt repository. The pool .deb is a plain
 # electron-builder tree (its own Electron, an untouched app.asar, Linux-native

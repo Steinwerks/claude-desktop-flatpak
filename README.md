@@ -251,7 +251,7 @@ Feel free to modify the manifest to suit your needs. Common modifications:
 
 - This is a community-created Flatpak configuration
 - Claude Desktop is developed by Anthropic
-- Built from Anthropic's official Linux `.deb`, version 5.11492.5 (Electron 45.2.1)
+- Built from Anthropic's official Linux `.deb`, version 6.28899.6 (Electron 45.3.3)
 
 ## License
 

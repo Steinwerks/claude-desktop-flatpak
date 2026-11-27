@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README pointed MCP config at `~/.config/claude/`; the app reads
   `~/.var/app/com.anthropic.Claude/config/Claude/claude_desktop_config.json`
 
+## [2.1.1] - 2026-11-26
+
+### Changed
+- Claude Desktop 5.11492.5 → 6.28899.6; bundled Electron 45.2.1 → 45.3.3
+
 ## [2.1.0] - 2026-11-14
 
 ### Changed

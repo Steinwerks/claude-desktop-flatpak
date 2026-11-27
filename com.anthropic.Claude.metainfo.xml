@@ -24,6 +24,11 @@
   <developer_name>Anthropic</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="6.28899.6" date="2026-11-26">
+      <description>
+        <p>Updated to Claude Desktop 6.28899.6</p>
+      </description>
+    </release>
     <release version="5.11492.5" date="2026-11-14">
       <description>
         <p>Updated to Claude Desktop 5.11492.5</p>
