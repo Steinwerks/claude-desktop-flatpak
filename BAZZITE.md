@@ -49,8 +49,14 @@ This downloads the official Linux `.deb` (~180MB) and repackages it as
 ## Step 3 — Install
 
 ```bash
-flatpak install --user claude-desktop.flatpak
+./install.sh
 ```
+
+This installs from the build's local repo through a `claude-desktop-local` user remote, so the
+system-wide `flatpak update` (and Bazzite's update tooling) handles it cleanly. Don't install
+`claude-desktop.flatpak` directly on the machine that built it. It can leave the app pointing
+at a stale build, so every `flatpak update` fails with *"Update is older than current version"*.
+Running `./install.sh` fixes that.
 
 ## Step 4 — Run
 

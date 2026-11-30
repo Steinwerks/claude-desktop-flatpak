@@ -99,7 +99,11 @@ if ! CLAUDE_VERSION="$new_version" DEB_SHA256="$new_sha" ./simple-build.sh; then
     exit 1
 fi
 
-flatpak install --user -y --noninteractive --reinstall claude-desktop.flatpak
+if ! ./install.sh; then
+    notify "Claude Desktop ${new_version} install failed" \
+        "The build succeeded; run ./install.sh in ${SCRIPT_DIR} to see why."
+    exit 1
+fi
 
 for script in build.sh simple-build.sh; do
     sed -i \

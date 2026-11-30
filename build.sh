@@ -56,7 +56,7 @@ for arg in "$@"; do
         --keep-staging) KEEP_STAGING=true ;;
         --help|-h)
             echo "Usage: $0 [--no-bundle] [--keep-staging]"
-            echo "  --no-bundle     Skip flatpak build-bundle (app installed directly via --install)"
+            echo "  --no-bundle     Skip creating claude-desktop.flatpak (the app is still installed)"
             echo "  --keep-staging  Keep build-staging/ after build (useful for debugging)"
             exit 0
             ;;
@@ -279,29 +279,37 @@ cd "$SCRIPT_DIR"
 
 # Absolute paths: when FB is the org.flatpak.Builder flatpak, the sandbox may
 # not inherit this working directory.
+#
+# No --install: that installs from flatpak-builder's private cache repo and
+# leaves the app's remote pointing there, so later `flatpak update`s pull a
+# stale build. install.sh installs from repo/ instead (step 8).
 "${FB[@]}" \
     --force-clean \
     --user \
-    --install \
     "$BUILD_DIR" \
     "${SCRIPT_DIR}/com.anthropic.Claude.yml"
 
 info "Build complete."
 
-# ── 7. Export & bundle ────────────────────────────────────────────────────────
-if [ "$NO_BUNDLE" = false ]; then
-    section "📤 Exporting to repository..."
-    rm -rf "$REPO_DIR"
-    flatpak build-export "$REPO_DIR" "$BUILD_DIR"
-    info "Repository written to: ${REPO_DIR}"
+# ── 7. Export ─────────────────────────────────────────────────────────────────
+section "📤 Exporting to repository..."
+rm -rf "$REPO_DIR"
+flatpak build-export "$REPO_DIR" "$BUILD_DIR"
+info "Repository written to: ${REPO_DIR}"
 
+# ── 8. Install ────────────────────────────────────────────────────────────────
+section "📥 Installing from ${REPO_DIR}..."
+"${SCRIPT_DIR}/install.sh"
+info "Installed."
+
+# ── 9. Bundle ─────────────────────────────────────────────────────────────────
+if [ "$NO_BUNDLE" = false ]; then
     section "🎁 Creating claude-desktop.flatpak bundle..."
     flatpak build-bundle "$REPO_DIR" "${SCRIPT_DIR}/claude-desktop.flatpak" "$APP_ID"
     info "Bundle created: claude-desktop.flatpak"
     echo "   Size: $(du -h "${SCRIPT_DIR}/claude-desktop.flatpak" | cut -f1)"
 else
-    warn "--no-bundle: skipping export and bundle steps."
-    warn "App is already installed via --install above."
+    warn "--no-bundle: skipping the bundle."
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
@@ -315,11 +323,7 @@ if [ "$NO_BUNDLE" = false ]; then
     echo "  flatpak install --user claude-desktop.flatpak"
     echo ""
 fi
-echo "To update:"
-echo "  flatpak update --user ${APP_ID}"
-echo "  # or reinstall:"
-echo "  flatpak uninstall --user ${APP_ID}"
-echo "  flatpak install --user claude-desktop.flatpak"
+echo "Installed from ${REPO_DIR} (remote claude-desktop-local)."
 echo ""
 echo "To run:"
 echo "  flatpak run ${APP_ID}"

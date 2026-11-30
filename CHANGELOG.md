@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `flatpak update` failed with "Update is older than current version". `build.sh` installed via
+  `flatpak-builder --install`, which tied the app to a `claude-origin` remote pointing at
+  flatpak-builder's private cache, and later bundle reinstalls kept that remote. Each
+  `flatpak update` then pulled the old cache build. The new `install.sh` installs from `repo/`
+  through a `claude-desktop-local` user remote, and moves existing installs over to it.
+  `build.sh` and `auto-update.sh` now use it
 - Custom MCP servers in `claude_desktop_config.json` failed to launch because their commands
   (`npx`, `uvx`, `docker`, …) don't exist in the Flatpak runtime. Those names now run on the
   host through the user's login shell (`claude-host-command`, `flatpak-spawn --host`), with the

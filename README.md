@@ -101,16 +101,22 @@ CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
 
 ## Installing the Flatpak
 
-After building, install it with:
+`build.sh` installs the app itself. After `simple-build.sh`, run:
 
 ```bash
-flatpak install --user claude-desktop.flatpak
+./install.sh
 ```
 
-Or to install system-wide (requires sudo):
-```bash
-flatpak install claude-desktop.flatpak
-```
+This installs from the build's local repository (`repo/`) through a user remote named
+`claude-desktop-local`, so a plain `flatpak update` keeps working: it finds nothing to do until
+you rebuild, then picks up the new build. Keep the checkout in place, since the remote points
+at it.
+
+Avoid `flatpak install claude-desktop.flatpak` on the build machine. A bundle has no update
+source of its own, so the app keeps whatever remote it was installed from before. If that was
+flatpak-builder's cache, `flatpak update` fails with *"Update is older than current version"*.
+Running `./install.sh` fixes such an install: it moves the app to `claude-desktop-local` and
+removes the stale `claude-origin` remote. App data in `~/.var/app` is kept.
 
 ## Running Claude Desktop
 
@@ -148,18 +154,15 @@ These are sandbox consequences, not bugs in the packaging:
 
 ## Updating
 
-To update to a new version, simply rebuild and reinstall:
-
-```bash
-./build.sh
-flatpak update --user com.anthropic.Claude
-```
+To update to a new version, bump the pins (see
+[Bumping the Claude Desktop version](#bumping-the-claude-desktop-version)) and rebuild. `build.sh`
+installs the new build; after `simple-build.sh`, run `./install.sh` or `flatpak update`.
 
 ### Automatic updates
 
 The app's own updater is off on Linux, so `auto-update.sh` does the job instead. Run once, it
 checks Anthropic's apt index, and if there is a newer release it rebuilds with `simple-build.sh`,
-reinstalls the Flatpak, bumps the pins in both scripts (left uncommitted) and sends a desktop
+installs it with `install.sh`, bumps the pins in both scripts (left uncommitted) and sends a desktop
 notification. A failed build also notifies, and the installed app is left as it was.
 
 To run it daily as a systemd user timer:
@@ -239,6 +242,7 @@ Edit `com.anthropic.Claude.yml` and add finish-args as needed.
 - `com.anthropic.Claude.metainfo.xml` - AppStream metadata
 - `build.sh` - Build via flatpak-builder
 - `simple-build.sh` - Build via plain `flatpak build-*` commands
+- `install.sh` - Install or update the app from `repo/` so `flatpak update` keeps working
 - `auto-update.sh` - Rebuild and reinstall when a new release is out; `--install` adds a daily timer
 - `BAZZITE.md` - Notes for immutable distros
 - `README.md` - This file
