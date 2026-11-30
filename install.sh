@@ -19,8 +19,9 @@ REMOTE="claude-desktop-local"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_DIR="${SCRIPT_DIR}/repo"
 REPO_URL="file://${REPO_DIR// /%20}"
+REF="app/${APP_ID}/x86_64/master"
 
-if [ ! -d "${REPO_DIR}/refs/heads/app/${APP_ID}" ]; then
+if [ ! -f "${REPO_DIR}/refs/heads/${REF}" ]; then
     echo "✗ No build in ${REPO_DIR} — run ./simple-build.sh or ./build.sh first." >&2
     exit 1
 fi
@@ -39,7 +40,16 @@ origin="$(flatpak info --user --show-origin "$APP_ID" 2>/dev/null || true)"
 if [ "$origin" = "$REMOTE" ]; then
     flatpak update --user -y --noninteractive "$APP_ID"
 else
-    [ -n "$origin" ] && echo "Moving ${APP_ID} from remote '${origin}' to '${REMOTE}'..."
+    if [ -n "$origin" ]; then
+        echo "Moving ${APP_ID} from remote '${origin}' to '${REMOTE}'..."
+        # flatpak won't replace an installed build with an older one, even
+        # from another remote ("Update is older than current version"). The
+        # installed one may come from a later build elsewhere (another
+        # checkout, a bundle), so re-commit repo/'s build with the current
+        # time. Same content; only the timestamp changes.
+        flatpak build-commit-from --force --timestamp=NOW \
+            --src-ref="$REF" "$REPO_DIR" "$REF"
+    fi
     # --reinstall switches the origin; app data in ~/.var/app is kept.
     flatpak install --user -y --noninteractive --reinstall "$REMOTE" "$APP_ID"
 
