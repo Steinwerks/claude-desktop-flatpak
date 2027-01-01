@@ -1,0 +1,187 @@
+#!/bin/bash
+# Downloads newer Claude Desktop releases into the app's data directory. The
+# launcher (claude-launcher, installed as claude-desktop) runs whichever copy is
+# newest, so a download takes effect the next time the app starts.
+#
+#   claude-updater            check once
+#   claude-updater --watch    check now, then every 6 hours until SIGTERM
+#
+# Nothing is installed unless it chains back to Anthropic's signing key, which
+# is built into the Flatpak:
+#   Release.gpg signs Release → Release hashes Packages → Packages hashes the .deb
+# The inline-signed InRelease is not used: gpgv rejects its signature.
+
+set -uo pipefail
+
+APT_BASE="https://downloads.claude.ai/claude-desktop/apt/stable"
+INDEX="main/binary-amd64/Packages"
+SHARE="/app/share/claude-updater"
+BASE="${XDG_DATA_HOME:-$HOME/.local/share}/claude-updater"
+INTERVAL=$((6 * 60 * 60))
+
+log() { echo "claude-updater: $*" >&2; }
+
+fetch() {
+    curl -fsSL --proto '=https' --retry 3 --connect-timeout 30 \
+        --speed-limit 1000 --speed-time 60 -o "$2" "$1"
+}
+
+# True if version $1 is strictly newer than $2.
+newer() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
+# The newest version already on disk, built in or downloaded.
+installed_version() {
+    local bundled downloaded
+    bundled="$(cat "$SHARE/version")"
+    downloaded="$(cat "$BASE/current" 2>/dev/null)"
+    if [ -n "$downloaded" ] \
+        && [ -x "$BASE/versions/$downloaded/WidevineCdm/claude-desktop" ] \
+        && newer "$downloaded" "$bundled"; then
+        echo "$downloaded"
+    else
+        echo "$bundled"
+    fi
+}
+
+# Delete downloaded versions that are superseded and not running. Each running
+# launcher holds a shared lock on its version, even across sandbox instances.
+prune() {
+    local keep dir version
+    keep="$(installed_version)"
+    # A download that the built-in copy has caught up with is not needed either.
+    [ "$keep" = "$(cat "$SHARE/version")" ] && keep=""
+    for dir in "$BASE"/versions/*/; do
+        [ -d "$dir" ] || continue
+        version="$(basename "$dir")"
+        [ "$version" = "$keep" ] && continue
+        (
+            flock -n -x 7 || exit 0
+            rm -rf "$dir"
+            log "removed old version ${version}"
+        ) 7>> "$BASE/locks/$version"
+    done
+}
+
+# Runs in a subshell so that its temporary directory is always removed.
+check() (
+    rm -rf "$BASE"/tmp.*
+    tmp="$(mktemp -d "$BASE/tmp.XXXXXX")" || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+    cd "$tmp" || exit 1
+
+    fetch "$APT_BASE/dists/stable/Release" Release \
+        && fetch "$APT_BASE/dists/stable/Release.gpg" Release.gpg \
+        || { log "could not reach the apt repository"; exit 1; }
+
+    gpg --batch --quiet --no-options --homedir "$tmp" --dearmor \
+        < "$SHARE/anthropic-apt-key.asc" > key.gpg \
+        || { log "could not read the built-in signing key"; exit 1; }
+    gpgv --homedir "$tmp" --keyring "$tmp/key.gpg" Release.gpg Release 2> gpgv.log \
+        || { log "REJECTED: bad signature on Release"; cat gpgv.log >&2; exit 1; }
+
+    until="$(sed -n 's/^Valid-Until: //p' Release)"
+    if [ -z "$until" ] || [ "$(date -d "$until" +%s)" -le "$(date +%s)" ]; then
+        log "REJECTED: Release has expired (Valid-Until: ${until:-missing})"
+        exit 1
+    fi
+
+    index_sha="$(awk -v f="$INDEX" \
+        '/^SHA256:/{s=1;next} /^[^ ]/{s=0} s && $3==f {print $1; exit}' Release)"
+    [ -n "$index_sha" ] || { log "Release does not list ${INDEX}"; exit 1; }
+    # by-hash cannot race with a publish the way the plain path can.
+    fetch "$APT_BASE/dists/stable/$(dirname "$INDEX")/by-hash/SHA256/$index_sha" Packages \
+        && echo "$index_sha  Packages" | sha256sum -c --quiet \
+        || { log "could not fetch a Packages index matching Release"; exit 1; }
+
+    # The index is not sorted and the last stanza has no trailing blank line.
+    read -r version sha path < <(awk '
+        function flush() { if (p == "claude-desktop" && v) print v, s, f; p = v = s = f = "" }
+        /^Package:/{p=$2} /^Version:/{v=$2} /^SHA256:/{s=$2} /^Filename:/{f=$2}
+        /^$/{flush()} END{flush()}' Packages | sort -V | tail -1)
+
+    # These become file names and URLs.
+    [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$sha" =~ ^[0-9a-f]{64}$ \
+        && "$path" =~ ^pool/[A-Za-z0-9._/-]+\.deb$ && "$path" != *..* ]] \
+        || { log "unexpected entry in the Packages index"; exit 1; }
+
+    have="$(installed_version)"
+    if ! newer "$version" "$have"; then
+        log "up to date (${have})"
+        exit 0
+    fi
+    if [ -e "$BASE/bad/$version" ]; then
+        log "skipping ${version}: it failed to start before"
+        exit 0
+    fi
+
+    log "downloading ${version} (have ${have})"
+    fetch "$APT_BASE/$path" claude.deb || { log "download failed"; exit 1; }
+    echo "$sha  claude.deb" | sha256sum -c --quiet \
+        || { log "REJECTED: SHA-256 mismatch on ${version}"; exit 1; }
+
+    # The runtime has no ar; bsdtar reads the .deb's outer archive as well.
+    member="$(bsdtar -tf claude.deb | grep '^data\.tar' | head -1)"
+    mkdir root
+    [ -n "$member" ] && bsdtar -xOf claude.deb "$member" | bsdtar -xf - -C root \
+        || { log "could not unpack ${version}"; exit 1; }
+    rm claude.deb
+
+    app="root/usr/lib/claude-desktop"
+    for required in claude-desktop resources/app.asar \
+        resources/app.asar.unpacked/node_modules/node-pty/prebuilds/linux-x64/pty.node
+    do
+        if [ ! -e "$app/$required" ]; then
+            log "${version} has no ${required}; the package layout changed"
+            notify-send --app-name=Claude --icon=com.anthropic.Claude \
+                "Claude ${version} needs a new Flatpak build" \
+                "The package layout changed, so it could not be installed." 2>/dev/null
+            exit 1
+        fi
+    done
+    rm -f "$app/chrome-sandbox"
+
+    # The folder name is required by the launcher; see claude-launcher.
+    rm -rf "$BASE/versions/$version"
+    mkdir "$BASE/versions/$version" \
+        && mv "$app" "$BASE/versions/$version/WidevineCdm" || exit 1
+    echo "$version" > current.new
+    mv current.new "$BASE/current" || exit 1
+
+    log "${version} is ready"
+    notify-send --app-name=Claude --icon=com.anthropic.Claude \
+        "Claude ${version} downloaded" "Quit and reopen Claude to use it." 2>/dev/null
+)
+
+run_once() (
+    # One updater at a time, across all instances of the app.
+    flock -n 9 || { log "another check is already running"; exit 0; }
+    prune
+    check
+) 9> "$BASE/update.lock"
+
+mkdir -p "$BASE/versions" "$BASE/locks" "$BASE/bad" || exit 1
+
+case "${1:-}" in
+    "")
+        run_once
+        ;;
+    --watch)
+        # On SIGTERM (the app quit) finish a download in progress, then stop.
+        stop="" sleeper=""
+        trap 'stop=1; [ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null' TERM
+        while [ -z "$stop" ]; do
+            run_once
+            [ -n "$stop" ] && break
+            sleep "$INTERVAL" &
+            sleeper=$!
+            wait "$sleeper"
+            sleeper=""
+        done
+        ;;
+    *)
+        echo "Usage: claude-updater [--watch]" >&2
+        exit 1
+        ;;
+esac

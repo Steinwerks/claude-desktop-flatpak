@@ -53,17 +53,12 @@ modules:
       - mkdir -p /app/share/icons/hicolor
       - cp -r staging/icons/hicolor/. /app/share/icons/hicolor/
 
-      # Create launcher script. No app.asar argument: Electron finds
-      # resources/app.asar next to the binary on its own, and the binary is
-      # already named claude-desktop, so app.isPackaged is true.
-      - |
-        mkdir -p /app/bin
-        cat > /app/bin/claude-desktop << 'EOF'
-        #!/bin/sh
-        export TMPDIR="$XDG_RUNTIME_DIR/app/$FLATPAK_ID"
-        exec zypak-wrapper /app/lib/claude-desktop/claude-desktop --ozone-platform-hint=auto "$@"
-        EOF
-      - chmod +x /app/bin/claude-desktop
+      # The launcher runs the newer of this build and whatever claude-updater
+      # has downloaded since. The updater trusts only the bundled signing key.
+      - install -Dm755 claude-launcher /app/bin/claude-desktop
+      - install -Dm755 claude-updater /app/bin/claude-updater
+      - install -Dm644 anthropic-apt-key.asc /app/share/claude-updater/anthropic-apt-key.asc
+      - install -Dm644 staging/version /app/share/claude-updater/version
 
       # Host passthrough for the commands custom MCP servers usually name.
       # Nothing by these names ships in the runtime, so nothing is shadowed.
@@ -88,3 +83,9 @@ modules:
         path: com.anthropic.Claude.metainfo.xml
       - type: file
         path: claude-host-command
+      - type: file
+        path: claude-launcher
+      - type: file
+        path: claude-updater
+      - type: file
+        path: anthropic-apt-key.asc

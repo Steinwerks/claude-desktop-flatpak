@@ -1,7 +1,7 @@
 #!/bin/bash
 # Rebuild and reinstall the Claude Desktop Flatpak when Anthropic publishes a
-# new release. The app's own updater is off on Linux (it expects apt), so
-# without this the installed Flatpak never moves.
+# new release. Optional: the app already updates itself (claude-updater). This
+# also moves the version built into the Flatpak and the pins in the checkout.
 #
 #   ./auto-update.sh              check once; rebuild + reinstall if newer
 #   ./auto-update.sh --install    run that daily via a systemd user timer

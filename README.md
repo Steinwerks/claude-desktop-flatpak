@@ -149,23 +149,53 @@ These are sandbox consequences, not bugs in the packaging:
   `/usr/share/applications/com.anthropic.Claude.desktop`, which inside the sandbox belongs to the
   runtime, and logs `osEntryPoints: packaged desktop entry not found`. The main launcher, its
   actions and the `claude://` handler are unaffected — Flatpak exports those itself.
-- **No self-updating.** The app's own update mechanism points at apt; updates come from rebuilding
-  this Flatpak.
+- **`flatpak info` can show an old version.** The app [updates itself](#updating) without changing
+  the installed Flatpak.
 
 ## Updating
 
-To update to a new version, bump the pins (see
+The app updates itself. At launch, and every 6 hours while it runs, `claude-updater` checks
+Anthropic's apt repository. A newer release is downloaded into
+`~/.var/app/com.anthropic.Claude/data/claude-updater/`, and a notification says so. **Quit Claude
+from the tray and reopen it** to use the new version. No rebuild, checkout or host timer is needed,
+so this also works for installs from a `.flatpak` bundle.
+
+Before anything is unpacked, the download must chain back to Anthropic's apt signing key, which is
+built into the Flatpak (`anthropic-apt-key.asc`, fingerprint
+`31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`): the signature on `Release`, then the hash of
+the package index, then the hash of the `.deb`. It only ever moves to a newer version.
+
+If a downloaded version exits with an error within 30 seconds of starting, the launcher switches
+back to the built-in one and does not try that version again. To retry it, delete
+`claude-updater/bad/<version>` from the data directory above.
+
+What self-updating does not cover:
+
+- **Only the app itself moves.** The runtime, permissions, icons and desktop entry change only when
+  you rebuild. If a release needs different packaging, you get a notification and stay on the
+  current version.
+- **Disk space.** A downloaded version takes about 700 MB. Superseded ones are deleted.
+- **Downloaded code is not read-only.** Unlike `/app`, the data directory can be changed by
+  anything that can write to your home directory.
+
+To turn it off and always run the version built into the Flatpak:
+
+```bash
+flatpak override --user --env=CLAUDE_SELF_UPDATE=0 com.anthropic.Claude
+```
+
+To see what the updater did: `journalctl --user -g claude-updater`.
+
+### Rebuilding
+
+To move the built-in version, bump the pins (see
 [Bumping the Claude Desktop version](#bumping-the-claude-desktop-version)) and rebuild. `build.sh`
 installs the new build; after `simple-build.sh`, run `./install.sh` or `flatpak update`.
 
-### Automatic updates
-
-The app's own updater is off on Linux, so `auto-update.sh` does the job instead. Run once, it
-checks Anthropic's apt index, and if there is a newer release it rebuilds with `simple-build.sh`,
-installs it with `install.sh`, bumps the pins in both scripts (left uncommitted) and sends a desktop
-notification. A failed build also notifies, and the installed app is left as it was.
-
-To run it daily as a systemd user timer:
+`auto-update.sh` does this for you: it checks the apt index, and if there is a newer release it
+rebuilds with `simple-build.sh`, installs it with `install.sh`, bumps the pins in both scripts
+(left uncommitted) and sends a desktop notification. Self-updating makes it optional. To run it
+daily as a systemd user timer:
 
 ```bash
 ./auto-update.sh --install     # enable the timer
@@ -243,7 +273,11 @@ Edit `com.anthropic.Claude.yml` and add finish-args as needed.
 - `build.sh` - Build via flatpak-builder
 - `simple-build.sh` - Build via plain `flatpak build-*` commands
 - `install.sh` - Install or update the app from `repo/` so `flatpak update` keeps working
-- `auto-update.sh` - Rebuild and reinstall when a new release is out; `--install` adds a daily timer
+- `claude-launcher` - Runs the newer of the built-in and downloaded versions (`claude-desktop` in the sandbox)
+- `claude-updater` - Downloads, verifies and unpacks new releases from inside the sandbox
+- `anthropic-apt-key.asc` - Anthropic's apt signing key, the updater's root of trust
+- `claude-host-command` - Runs custom MCP servers' commands on the host
+- `auto-update.sh` - Optional: rebuild and reinstall when a new release is out
 - `BAZZITE.md` - Notes for immutable distros
 - `README.md` - This file
 
@@ -273,7 +307,7 @@ Feel free to modify the manifest to suit your needs. Common modifications:
 
 - This is a community-created Flatpak configuration
 - Claude Desktop is developed by Anthropic
-- Built from Anthropic's official Linux `.deb`, version 6.28899.6 (Electron 45.3.3)
+- Built from Anthropic's official Linux `.deb`, version 20.12914.0 (Electron 45.8.2)
 
 ## License
 

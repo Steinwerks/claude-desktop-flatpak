@@ -32,8 +32,8 @@ fi
 
 # Update these when Anthropic releases a new version.
 # Check what's current with:  ./simple-build.sh --check-version
-CLAUDE_VERSION="${CLAUDE_VERSION:-6.28899.6}"
-DEB_SHA256="${DEB_SHA256:-7e381601d86570149643d52e9b89c26575ab12fa788aa41ffdd4cca5b0638cf8}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-20.12914.0}"
+DEB_SHA256="${DEB_SHA256:-eba23f1f2c15e93b358158a7f6a74507b865f77c7aabdd56d8d7aecab01f06ba}"
 
 # Anthropic's official Linux apt repository. The pool .deb is a plain
 # electron-builder tree (its own Electron, an untouched app.asar, Linux-native
@@ -231,6 +231,9 @@ cp -r "$DEB_APP_DIR" "${STAGING_DIR}/claude-desktop"
 
 # chrome-sandbox is SUID root and unusable in a sandbox; zypak supersedes it.
 rm -f "${STAGING_DIR}/claude-desktop/chrome-sandbox"
+
+# The launcher compares this with whatever claude-updater has downloaded.
+echo "$CLAUDE_VERSION" > "${STAGING_DIR}/version"
 
 # The package ships proper hicolor icons (16–256). Flatpak requires every
 # exported icon to be named after the app ID.

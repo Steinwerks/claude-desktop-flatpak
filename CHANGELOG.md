@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Claude Desktop 6.28899.6 → 20.12914.0; bundled Electron 45.3.3 → 45.8.2
+
 ### Fixed
 - `flatpak update` failed with "Update is older than current version". `build.sh` installed via
   `flatpak-builder --install`, which tied the app to a `claude-origin` remote pointing at
@@ -20,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's `env` passed along
 
 ### Added
+- Self-updating. `claude-updater` checks Anthropic's apt repository at launch and every 6 hours,
+  verifies new releases against Anthropic's signing key and unpacks them into the app's data
+  directory. The new `claude-launcher` runs the newer of the built-in and downloaded versions,
+  and falls back to the built-in one if a download crashes at startup
 - `--talk-name=org.freedesktop.Flatpak` for the MCP host-command passthrough
 
 ### Docs

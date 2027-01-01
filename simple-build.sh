@@ -17,8 +17,8 @@ RUNTIME_VERSION="${RUNTIME_VERSION:-25.08}"
 # Both can be overridden from the environment to test another release without
 # editing this file, e.g.
 #   CLAUDE_VERSION=2.26454.2 DEB_SHA256=<sha> ./simple-build.sh
-CLAUDE_VERSION="${CLAUDE_VERSION:-6.28899.6}"
-DEB_SHA256="${DEB_SHA256:-7e381601d86570149643d52e9b89c26575ab12fa788aa41ffdd4cca5b0638cf8}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-20.12914.0}"
+DEB_SHA256="${DEB_SHA256:-eba23f1f2c15e93b358158a7f6a74507b865f77c7aabdd56d8d7aecab01f06ba}"
 
 # Anthropic's official Linux apt repository. The pool .deb is a plain
 # electron-builder tree (its own Electron, an untouched app.asar, Linux-native
@@ -259,15 +259,14 @@ if [ "$icon_count" -eq 0 ]; then
 fi
 echo "    ${icon_count} icon sizes installed."
 
-echo "  → Creating launcher..."
-# No app.asar argument needed: it already sits at the default resources/app.asar
-# location next to the binary, so Electron finds it on its own.
-cat > "$BUILD_DIR/files/bin/claude-desktop" << 'EOF'
-#!/bin/sh
-export TMPDIR="$XDG_RUNTIME_DIR/app/$FLATPAK_ID"
-exec zypak-wrapper /app/lib/claude-desktop/claude-desktop --ozone-platform-hint=auto "$@"
-EOF
-chmod +x "$BUILD_DIR/files/bin/claude-desktop"
+echo "  → Installing the launcher and self-updater..."
+# The launcher runs the newer of this build and whatever claude-updater has
+# downloaded since. The updater trusts only the bundled signing key.
+install -m755 claude-launcher "$BUILD_DIR/files/bin/claude-desktop"
+install -m755 claude-updater "$BUILD_DIR/files/bin/claude-updater"
+install -Dm644 anthropic-apt-key.asc \
+    "$BUILD_DIR/files/share/claude-updater/anthropic-apt-key.asc"
+echo "$CLAUDE_VERSION" > "$BUILD_DIR/files/share/claude-updater/version"
 
 echo "  → Installing MCP host-command passthrough..."
 # Custom MCP servers name host tools (npx, uvx, docker...) that the runtime

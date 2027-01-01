@@ -1,0 +1,83 @@
+#!/bin/bash
+# Installed as /app/bin/claude-desktop. Starts the newest Claude Desktop
+# available: the copy built into this Flatpak, or a newer one that
+# claude-updater has downloaded into the app's data directory.
+#
+# To turn self-updating off and always run the built-in copy:
+#   flatpak override --user --env=CLAUDE_SELF_UPDATE=0 com.anthropic.Claude
+
+SHARE="/app/share/claude-updater"
+BASE="${XDG_DATA_HOME:-$HOME/.local/share}/claude-updater"
+BUILTIN="/app/lib/claude-desktop"
+
+export TMPDIR="$XDG_RUNTIME_DIR/app/$FLATPAK_ID"
+
+# No app.asar argument: Electron finds resources/app.asar next to the binary.
+run() {
+    local dir="$1"
+    shift
+    zypak-wrapper "$dir/claude-desktop" --ozone-platform-hint=auto "$@"
+}
+
+if [ "${CLAUDE_SELF_UPDATE:-1}" = 0 ]; then
+    run "$BUILTIN" "$@"
+    exit
+fi
+
+bundled="$(cat "$SHARE/version")"
+version="$(cat "$BASE/current" 2>/dev/null)"
+dir="$BUILTIN"
+
+# A rebuilt Flatpak may be newer than the last download; the newer one wins.
+if [ -n "$version" ] && [ "$version" != "$bundled" ] && [ ! -e "$BASE/bad/$version" ] \
+    && [ "$(printf '%s\n%s\n' "$version" "$bundled" | sort -V | tail -1)" = "$version" ] \
+    && mkdir -p "$BASE/locks"; then
+    # Held while the app runs, so claude-updater does not delete it from under us.
+    exec 8>> "$BASE/locks/$version"
+    flock -s 8
+
+    # Chromium's child processes run in a separate Flatpak sandbox that sees
+    # /app but not the app's data directory. zypak can expose one more path to
+    # it read-only; the setting is named for Widevine but takes any path. It
+    # has to be the resolved path (/home is a symlink on Fedora Atomic), and
+    # zypak rejects it unless it ends in "WidevineCdm", hence the folder name
+    # claude-updater unpacks each release into.
+    candidate="$(realpath -q "$BASE/versions/$version/WidevineCdm")"
+    # Without that, the app opens but stays blank rather than exiting, which the
+    # crash fallback below cannot see. So check before committing to the copy.
+    if [ -x "$candidate/claude-desktop" ] \
+        && flatpak-spawn --sandbox --directory=/ --sandbox-expose-path-ro="$candidate" \
+            test -x "$candidate/claude-desktop"; then
+        dir="$candidate"
+        export ZYPAK_EXPOSE_WIDEVINE_PATH="$dir"
+    else
+        echo "claude-desktop: cannot run ${version} from the data directory; using ${bundled}" >&2
+    fi
+fi
+
+claude-updater --watch 8>&- &
+updater=$!
+trap 'kill "$updater" 2>/dev/null' EXIT
+
+started=$SECONDS
+run "$dir" "$@"
+status=$?
+
+# A download that dies at startup is set aside for the built-in copy. Being
+# closed or killed by a signal (HUP, INT, KILL, TERM) is not a crash.
+if [ "$dir" != "$BUILTIN" ] && [ $((SECONDS - started)) -lt 30 ]; then
+    case "$status" in
+        0|129|130|137|143) ;;
+        *)
+            echo "claude-desktop: ${version} exited with ${status}; using ${bundled}" >&2
+            mkdir -p "$BASE/bad" && touch "$BASE/bad/$version"
+            notify-send --app-name=Claude --icon=com.anthropic.Claude \
+                "Claude ${version} failed to start" "Running ${bundled} instead." 2>/dev/null
+            unset ZYPAK_EXPOSE_WIDEVINE_PATH
+            run "$BUILTIN" "$@"
+            status=$?
+            ;;
+    esac
+fi
+
+exit "$status"

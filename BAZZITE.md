@@ -66,6 +66,9 @@ flatpak run com.anthropic.Claude
 
 Or launch it from your app menu — it appears as **Claude** under Utility/Development.
 
+From here on the app downloads new releases itself; quit it from the tray and reopen it when a
+notification says one is ready. See [Updating](README.md#updating).
+
 ---
 
 ## Troubleshooting
